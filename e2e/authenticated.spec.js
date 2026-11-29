@@ -109,6 +109,7 @@ test.describe('authenticated user journeys', () => {
     const groupName = `Moscow Walk ${testInfo.project.name} ${Date.now()}`;
     await page.goto('/#start-group');
     await expect(page.locator('#start-form')).toBeVisible();
+    await expect(page.locator('#s-loc-map.leaflet-container')).toBeVisible({ timeout: 20_000 });
 
     await page.locator('#s-name').fill(groupName);
     await page.locator('#s-country').selectOption('Russia');

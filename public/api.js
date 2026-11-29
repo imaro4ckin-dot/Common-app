@@ -52,9 +52,8 @@ export async function connectEvents(onStateUpdated) {
         if (msg.type === 'state_changed') {
           clearTimeout(sseRefreshTimer);
           sseRefreshTimer = setTimeout(async () => {
+            if (document.querySelector('#start-form, #edit-form, #profile-form, #msg-edit-form, #plan-form, #host-notes-form')) return;
             const active = document.activeElement;
-            // Don't interrupt user typing in multi-field forms
-            if (active && active.closest && (active.closest('#start-form') || active.closest('#edit-form') || active.closest('#profile-form') || active.closest('#msg-edit-form'))) return;
             const savedVal = active && (active.id === 'chat-input' || active.id === 'arrival-note-input' || active.id === 'dm-input') ? active.value : null;
             const savedId = active?.id || null;
             try {

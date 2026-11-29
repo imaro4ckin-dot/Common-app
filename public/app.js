@@ -346,6 +346,10 @@ function handleLiveUpdate(res) {
         .catch(() => {});
     }
   }
+  if (document.querySelector('#start-form, #edit-form, #profile-form, #msg-edit-form, #plan-form, #host-notes-form')) {
+    renderTopUtils();
+    return;
+  }
   render();
 }
 
