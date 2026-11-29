@@ -191,6 +191,7 @@ common-app/
 | `AUTH0_DOMAIN` | — | Auth0 tenant hostname (e.g. `your-tenant.us.auth0.com`, no `https://`) |
 | `AUTH0_CLIENT_ID` | — | Auth0 Single Page Application Client ID |
 | `AUTH0_AUDIENCE` | — | Optional Auth0 API identifier |
+| `SEED_DEMO_DATA` | `false` | Set to `true` in local development to seed sample groups/users when `public.users` is empty |
 | `ALLOW_DEMO_RESET` | `false` | Set to `true` in local development to enable `POST /api/reset` |
 | `PORT` | `3456` | HTTP server port |
 | `BIND_HOST` | `127.0.0.1` | Interface to bind (the Dockerfile sets `0.0.0.0`) |

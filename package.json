@@ -31,7 +31,8 @@
     "test": "node --test test/*.test.js",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=90 --test-coverage-branches=75 --test-coverage-functions=85 --test-coverage-include='src/**' --test-coverage-include='public/countries.js' --test-coverage-include='public/schedule.js' test/*.test.js",
     "smoke": "node scripts/smoke.js",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "db:clear-demo": "node scripts/clear-demo.js"
   },
   "engines": {
     "node": ">=22.5.0"

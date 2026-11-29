@@ -17,7 +17,7 @@ const { createApp } = await import(`${ROOT}/src/server.js`);
 
 let db;
 if (process.env.DATABASE_URL) {
-  db = await createDb(process.env.DATABASE_URL);
+  db = await createDb(process.env.DATABASE_URL, { seed: true });
 } else {
   const { PGlite } = await import('@electric-sql/pglite');
   db = wrapClient(new PGlite());

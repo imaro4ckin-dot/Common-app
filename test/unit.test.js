@@ -37,8 +37,11 @@ import {
   computeSuggestion,
   generateCalendarToken,
   generateInviteToken,
+  initDb,
   provisionUserFromAuth0,
-  sanitizeAvatarUrl
+  sanitizeAvatarUrl,
+  shouldSeedDemoData,
+  wrapClient
 } from '../src/db.js';
 import { generateIcs, generateUserCalendarIcs } from '../src/ics.js';
 import { createTestDb } from './helpers.js';
@@ -202,6 +205,27 @@ test('db helpers: avatar sanitization, distance, suggestions, tokens, and Auth0 
 
   const disabledCfg = buildPoolConfig('postgresql://postgres.ref:pw@aws-0-eu-central-1.pooler.supabase.com:6543/postgres', {}, { PGSSLMODE: 'disable' });
   assert.equal(disabledCfg.ssl, false);
+
+  // Demo seeding is opt-in only (disabled by default in production and local Supabase runs)
+  assert.equal(shouldSeedDemoData({}), false);
+  assert.equal(shouldSeedDemoData({ NODE_ENV: 'production' }), false);
+  assert.equal(shouldSeedDemoData({ SEED_DEMO_DATA: 'false' }), false);
+  assert.equal(shouldSeedDemoData({ SEED_DEMO_DATA: 'true' }), true);
+  assert.equal(shouldSeedDemoData({ SEED_DEMO_DATA: '1' }), true);
+
+  // Default initDb without SEED_DEMO_DATA leaves database completely clean (0 fake users/groups)
+  const { PGlite } = await import('@electric-sql/pglite');
+  const cleanDb = wrapClient(new PGlite());
+  try {
+    await initDb(cleanDb, { env: {} });
+    const counts = await cleanDb.one(
+      'SELECT (SELECT count(*)::int FROM public.users) AS u, (SELECT count(*)::int FROM public.groups) AS g'
+    );
+    assert.equal(counts.u, 0);
+    assert.equal(counts.g, 0);
+  } finally {
+    await cleanDb.close();
+  }
 
   // Distance between Heidelberg Bergheim and Tokyo is ~9,300 km
   const km = computeDistanceKm('Bergheim', 35.6762, 139.6503);

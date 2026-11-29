@@ -12,6 +12,7 @@ COPY supabase ./supabase
 ENV NODE_ENV=production
 ENV PORT=3456
 ENV BIND_HOST=0.0.0.0
+ENV SEED_DEMO_DATA=false
 EXPOSE 3456
 
 USER node

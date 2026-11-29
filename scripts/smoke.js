@@ -89,6 +89,7 @@ async function runWithLiveServer(databaseUrl) {
       ...process.env,
       PORT: String(port),
       DATABASE_URL: databaseUrl,
+      SEED_DEMO_DATA: 'true',
       AUTH0_DOMAIN: '',
       AUTH0_CLIENT_ID: '',
       ALLOW_DEMO_RESET: 'false'

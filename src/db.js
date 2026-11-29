@@ -127,13 +127,20 @@ export function buildPoolConfig(connectionString, opts = {}, env = process.env) 
   };
 }
 
+export function shouldSeedDemoData(env = process.env) {
+  const raw = String(env.SEED_DEMO_DATA ?? '').trim().toLowerCase();
+  return raw === 'true' || raw === '1';
+}
+
 export async function initDb(db, opts = {}) {
   const initSql = readFileSync(INIT_SQL_PATH, 'utf8');
   await db.exec(initSql);
 
+  const env = opts.env || process.env;
+  const seedEnabled = typeof opts.seed === 'boolean' ? opts.seed : shouldSeedDemoData(env);
   const countRow = await db.one('SELECT COUNT(*)::int AS c FROM public.users');
   const count = Number(countRow?.c || 0);
-  if (count === 0 && opts.seed !== false) {
+  if (count === 0 && seedEnabled) {
     await seedDatabase(db);
   } else if (count > 0) {
     const missingTokens = await db.all(
