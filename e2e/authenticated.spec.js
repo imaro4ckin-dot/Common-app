@@ -1,0 +1,209 @@
+import { expect, test } from '@playwright/test';
+
+/** Collect Content-Security-Policy violations and uncaught page errors. */
+function watchPage(page) {
+  const problems = [];
+  page.on('console', msg => {
+    if (msg.type() === 'error' && /content security policy/i.test(msg.text())) problems.push(msg.text());
+  });
+  page.on('pageerror', err => problems.push(`pageerror: ${err.message}`));
+  return problems;
+}
+
+/**
+ * Intercept Auth0 discovery/SDK & Nominatim geocoding cleanly in the browser context
+ * so authenticated user journeys run end-to-end without real Auth0 credentials or flaky
+ * external geocoder requests.
+ */
+async function signIn(page, { token, name, email }) {
+  await page.route('**/api/auth/config', route =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        configured: true,
+        domain: 'example.auth0.com',
+        clientId: 'e2e-spa-client',
+        audience: ''
+      })
+    })
+  );
+
+  await page.route('https://cdn.auth0.com/**', route =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/javascript; charset=utf-8',
+      body: `window.auth0 = {
+        createAuth0Client: async () => ({
+          isAuthenticated: async () => true,
+          getUser: async () => (${JSON.stringify({ sub: `auth0|${token}`, name, email })}),
+          getTokenSilently: async () => ${JSON.stringify(token)},
+          handleRedirectCallback: async () => ({ appState: {} }),
+          loginWithRedirect: async () => {},
+          logout: () => {}
+        })
+      };`
+    })
+  );
+
+  await page.route('https://nominatim.openstreetmap.org/**', route => {
+    const reqUrl = route.request().url();
+    const isTokyo = /tokyo|japan/i.test(reqUrl);
+    const payload = isTokyo
+      ? [{
+        lat: '35.6762',
+        lon: '139.6503',
+        display_name: 'Tokyo, Kanto, Japan',
+        address: { city: 'Tokyo', country: 'Japan', country_code: 'jp' }
+      }]
+      : [{
+        lat: '55.7558',
+        lon: '37.6173',
+        display_name: 'Moscow, Central Federal District, Russia',
+        address: { city: 'Moscow', country: 'Russia', country_code: 'ru' }
+      }];
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(payload)
+    });
+  });
+}
+
+function uniqueId(prefix, testInfo) {
+  return `${prefix}-${testInfo.project.name.slice(0, 4)}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+test.describe('authenticated user journeys', () => {
+  test('new user completes 3-step onboarding and lands on personalised Discover', async ({ page }, testInfo) => {
+    const problems = watchPage(page);
+    const tok = uniqueId('e2e-new-ob', testInfo);
+    await signIn(page, { token: tok, name: 'E2E Newcomer', email: `${tok}@example.com` });
+
+    await page.goto('/');
+    const ob = page.locator('#onboarding');
+    await expect(ob).toBeVisible();
+
+    // Step 1: Country & city
+    await page.locator('#ob-country').selectOption('Japan');
+    await page.locator('#ob-city').fill('Tokyo');
+    await ob.locator('[data-act="ob-next"][data-step="1"]').click();
+
+    // Step 2: Interests
+    await ob.locator('input[name="interests"][value="Running"]').check();
+    await ob.locator('[data-act="ob-next"][data-step="2"]').click();
+
+    // Step 3: Availability
+    await ob.locator('input[name="availability"][value="2"]').check();
+    await ob.locator('[data-act="ob-next"][data-step="3"]').click();
+
+    await expect(ob).toBeHidden();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Tokyo, Japan');
+    expect(problems).toEqual([]);
+  });
+
+  test('starts a new group with global location search and persists after reload', async ({ page }, testInfo) => {
+    const problems = watchPage(page);
+    await signIn(page, { token: 'e2e-tok-me', name: 'Alex', email: 'me@example.com' });
+
+    const groupName = `Moscow Walk ${testInfo.project.name} ${Date.now()}`;
+    await page.goto('/#start-group');
+    await expect(page.locator('#start-form')).toBeVisible();
+
+    await page.locator('#s-name').fill(groupName);
+    await page.locator('#s-country').selectOption('Russia');
+    await page.locator('#s-city').fill('Moscow');
+    await page.locator('#s-place').fill('Gorky Park Gate');
+
+    await page.locator('#s-loc-search').fill('Moscow');
+    await page.locator('#s-loc-btn').click();
+    const firstResult = page.locator('#s-loc-results .loc-result').first();
+    await expect(firstResult).toBeVisible();
+    await firstResult.click();
+
+    await page.locator('#start-form button[type="submit"]').click();
+    await expect(page).toHaveURL(/#group-/);
+    await expect(page.getByRole('heading', { name: groupName })).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByRole('heading', { name: groupName })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test('toggles RSVP, posts chat message, reacts, and pins as host', async ({ page }, testInfo) => {
+    const problems = watchPage(page);
+    await signIn(page, { token: 'e2e-tok-lena', name: 'Lena', email: 'lena@example.com' });
+
+    await page.goto('/#group-run');
+    const rsvpGoing = page.locator('#main [data-act="rsvp"][data-val="going"]').first();
+    await expect(rsvpGoing).toBeVisible();
+    await rsvpGoing.click();
+    await expect(rsvpGoing).toHaveAttribute('aria-pressed', 'true');
+
+    const msgText = `E2E Run Note ${testInfo.project.name} ${Date.now()}`;
+    await page.locator('#chat-input').fill(msgText);
+    await page.locator('#chat-form button[type="submit"]').click();
+
+    const msgItem = page.locator('#chat-list li.msg', { hasText: msgText });
+    await expect(msgItem).toBeVisible();
+
+    await msgItem.locator('[data-act="msg-react"][data-emoji="👍"]').click();
+    await expect(msgItem.locator('button.react-pill[data-emoji="👍"]')).toBeVisible();
+
+    await msgItem.locator('[data-act="msg-pin"]').click();
+    await expect(msgItem.getByRole('button', { name: 'Unpin' })).toBeVisible();
+
+    await page.reload();
+    const reloadedMsg = page.locator('#chat-list li.msg', { hasText: msgText });
+    await expect(reloadedMsg).toBeVisible();
+    await expect(reloadedMsg.locator('button.react-pill[data-emoji="👍"]')).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test('sends a 1-to-1 Direct Message to a groupmate', async ({ page }, testInfo) => {
+    const problems = watchPage(page);
+    await signIn(page, { token: 'e2e-tok-me', name: 'Alex', email: 'me@example.com' });
+
+    await page.goto('/#people');
+    const dmBtn = page.locator('[data-act="open-dm"][data-uid="kofi"]').first();
+    await expect(dmBtn).toBeVisible();
+    await dmBtn.click();
+
+    await expect(page.locator('#dm-form')).toBeVisible();
+    const dmText = `Hey Kofi E2E ${testInfo.project.name} ${Date.now()}`;
+    await page.locator('#dm-input').fill(dmText);
+    await page.locator('#dm-form button[type="submit"]').click();
+
+    await expect(page.locator('#dm-list')).toContainText(dmText);
+    expect(problems).toEqual([]);
+  });
+
+  test('edits profile country, city, and intro and persists across reload', async ({ page }, testInfo) => {
+    const problems = watchPage(page);
+    const tok = uniqueId('e2e-new-prof', testInfo);
+    await signIn(page, { token: tok, name: 'E2E Profile User', email: `${tok}@example.com` });
+
+    await page.goto('/');
+    const skipBtn = page.locator('#onboarding [data-act="ob-skip"]');
+    await expect(skipBtn).toBeVisible();
+    await skipBtn.click();
+    await expect(page.locator('#onboarding')).toBeHidden();
+
+    await page.goto('/#profile');
+    await expect(page.locator('#profile-form')).toBeVisible();
+
+    const savedIntro = `Exploring meetups from Moscow (${testInfo.project.name})`;
+    await page.locator('#p-country').selectOption('Russia');
+    await page.locator('#p-city').fill('Moscow');
+    await page.locator('#p-area').fill('');
+    await page.locator('#p-intro').fill(savedIntro);
+    await page.locator('#profile-form button[type="submit"]').click();
+    await expect(page.locator('#toast')).toContainText(/saved|updated/i);
+
+    await page.reload();
+    await expect(page.locator('#p-country')).toHaveValue('Russia');
+    await expect(page.locator('#p-city')).toHaveValue('Moscow');
+    await expect(page.locator('#p-intro')).toHaveValue(savedIntro);
+    expect(problems).toEqual([]);
+  });
+});

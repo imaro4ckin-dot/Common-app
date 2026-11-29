@@ -170,7 +170,8 @@ common-app/
 │   ├── hardening.test.js            # Rate limiter, CSP/headers helpers & Supabase Storage avatar store
 │   └── app.test.js                  # End-to-end API, SSE, chat, DM & invite integration tests
 ├── e2e/
-│   └── public.spec.js               # Playwright browser tests (discovery, map, theme, gates, headers)
+│   ├── public.spec.js               # Playwright signed-out tests (discovery, map, theme, gates, headers)
+│   └── authenticated.spec.js        # Playwright signed-in tests (onboarding, groups, chat/pins, DMs, profile)
 ├── playwright.config.js             # Desktop + mobile Chromium projects, auto-starts the E2E server
 ├── Dockerfile
 ├── docker-compose.yml
