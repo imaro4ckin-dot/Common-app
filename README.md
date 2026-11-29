@@ -20,10 +20,10 @@ You join (or start) a recurring meetup around something you already enjoy — a 
 - **Per-session attendance & co-attendance** — weekly Going/Skip resets cleanly per session, tracks real meetups attended, and shows `"Met N×"` history between members
 - **Post-meetup connection loop** — 6-hour post-meetup rating window with `"Who did you click with?"` 1-tap friend & coffee catch-up prompts
 - **Arrival & icebreaker helpers** — `"I'm here"` check-in with `"what I'm wearing"` arrival notes, weekly Welcome buddy volunteer role, newcomer tips, and pinned weekly icebreakers in chat
-- **Live calendar subscriptions** — per-user `webcal://` / `.ics` feeds and per-group `.ics` downloads with `RRULE:FREQ=WEEKLY` and `EXDATE` exclusions for skipped or paused weeks
+- **Auth0 authentication** — SPA login/signup/logout via `@auth0/auth0-spa-js` (PKCE, in-memory cache), server-side Bearer token verification, auto-provisioned user profiles with guided onboarding, and read-only public Discover browsing while signed out
+- **Live calendar subscriptions** — per-user private token `webcal://` / `.ics` feeds (`/api/calendar/:token.ics`, rotatable from Calendar) and per-group `.ics` downloads with `RRULE:FREQ=WEEKLY` and `EXDATE` exclusions for skipped or paused weeks
 - **Waitlist & spin-off groups** — automatic waitlist promotion with in-app notifications, plus 1-click spin-off creation when 2+ people are waiting
-- **Real-time updates** — Server-Sent Events (`/api/events`) keep group chat, RSVPs, and arrival check-ins synced live
-- **Multi-user persona switcher** — switch personas or create new newcomer accounts with guided onboarding
+- **Real-time updates** — Server-Sent Events (`/api/events`) authenticated via single-use tickets (`POST /api/events/ticket`) keep group chat, RSVPs, and arrival check-ins synced live
 
 ---
 
@@ -48,6 +48,19 @@ No React. No bundler. No dependencies. No `node_modules` folder required.
 
 **Requires Node.js ≥ 22.5.0** (for the built-in `node:sqlite` module).
 
+1. Copy `.env.example` to `.env` and fill in your Auth0 Single Page Application credentials:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. In the [Auth0 Dashboard](https://manage.auth0.com) → **Applications** → your **Single Page Application** → **Settings**, add:
+   - **Allowed Callback URLs**: `http://127.0.0.1:3456, http://localhost:3456`
+   - **Allowed Logout URLs**: `http://127.0.0.1:3456, http://localhost:3456`
+   - **Allowed Web Origins**: `http://127.0.0.1:3456, http://localhost:3456`
+
+3. Run tests and start the server:
+
 ```bash
 cd common-app
 npm test
@@ -56,7 +69,7 @@ npm start
 
 Open **http://127.0.0.1:3456**
 
-The database is created automatically on first run and seeded with 9 groups, 17 people, past session history, and sample friendships. Delete `data/common.db` and restart to reset everything, or use the **Reset demo data** button in the footer.
+The database is created automatically on first run and seeded with 9 groups, 17 people, past session history, and sample friendships. Delete `data/common.db` and restart to reset everything (or set `ALLOW_DEMO_RESET=true` in `.env` during local development).
 
 ---
 
@@ -66,19 +79,22 @@ The database is created automatically on first run and seeded with 9 groups, 17 
 common-app/
 ├── src/
 │   ├── server.js     # HTTP server, SSE stream, REST API routes
+│   ├── auth.js       # Auth0 config, Bearer token verification, SSE tickets
 │   ├── db.js         # SQLite schema, migrations, seed data, queries
 │   ├── data.js       # Seed people, groups, areas, categories
 │   └── ics.js        # Per-group & per-user ICS calendar generation
 ├── public/
-│   ├── index.html    # Shell — one page, no server-side rendering
+│   ├── index.html    # Shell — one page, loads Auth0 SPA JS SDK
+│   ├── auth.js       # Auth0 SPA client init, login/logout, silent tokens
 │   ├── app.js        # SPA router, views, SSE client, event handling
 │   ├── schedule.js   # Shared session-date & rating-window logic
 │   ├── map.js        # Leaflet map init, global location picker, mini-map
 │   ├── icons.js      # SVG icon library + category definitions
 │   └── styles.css    # Design tokens, layout, components
 ├── test/
-│   └── app.test.js   # Unit, migration, API, ICS, and SSE tests
+│   └── app.test.js   # Unit, auth, migration, API, ICS, and SSE tests
 ├── data/             # SQLite database (gitignored, auto-created)
+├── .env.example      # Auth0 & server environment template
 └── package.json
 ```
 
@@ -86,14 +102,16 @@ common-app/
 
 ## API
 
-All endpoints accept and return JSON. Pass `X-User-Id` header (or `?user=`) to act as a specific user (defaults to `me`).
+All endpoints accept and return JSON. Protected endpoints require `Authorization: Bearer <access_token>` from Auth0. Signed-out requests to `GET /api/state` receive a redacted public Discover payload.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/events` | Server-Sent Events stream for live updates |
-| `GET` | `/api/state` | Full app state for the current user |
-| `POST` | `/api/users` | Create a new user profile |
+| `GET` | `/api/auth/config` | Public Auth0 SPA configuration (`configured`, `domain`, `clientId`, `audience`) |
+| `POST` | `/api/events/ticket` | Issue a single-use SSE stream ticket (authenticated) |
+| `GET` | `/api/events?ticket=` | Server-Sent Events stream for live updates |
+| `GET` | `/api/state` | Public discovery state (signed out) or full app state (authenticated) |
 | `PATCH` | `/api/me` | Update profile, home location, interests, availability |
+| `POST` | `/api/me/calendar-token/rotate` | Rotate the user's private `.ics` feed token |
 | `POST` | `/api/groups` | Create a group (including optional `spinoffFrom`) |
 | `PATCH` | `/api/groups/:id` | Update icebreaker, tips, spot, or co-host |
 | `POST` | `/api/groups/:id/join` | Join a group |
@@ -104,10 +122,10 @@ All endpoints accept and return JSON. Pass `X-User-Id` header (or `?user=`) to a
 | `POST` | `/api/groups/:id/messages` | Post a chat message or extra plan |
 | `POST` | `/api/groups/:id/rate` | Rate meetup within 6h after session end |
 | `GET` | `/api/groups/:id/calendar.ics` | Download group recurring `.ics` invite |
-| `GET` | `/api/users/:id/calendar.ics` | Live combined `.ics` feed for all joined groups |
+| `GET` | `/api/calendar/:token.ics` | Live combined `.ics` feed authenticated by per-user token |
 | `POST` | `/api/friends/:id/toggle` | Add / remove a familiar face |
 | `POST` | `/api/notifications/read` | Mark notifications read |
-| `POST` | `/api/reset` | Re-seed the database |
+| `POST` | `/api/reset` | Re-seed the database (requires `ALLOW_DEMO_RESET=true` and auth) |
 
 ---
 
@@ -115,6 +133,10 @@ All endpoints accept and return JSON. Pass `X-User-Id` header (or `?user=`) to a
 
 | Env var | Default | Description |
 |---|---|---|
+| `AUTH0_DOMAIN` | — | Auth0 tenant hostname (e.g. `your-tenant.us.auth0.com`, no `https://`) |
+| `AUTH0_CLIENT_ID` | — | Auth0 Single Page Application Client ID |
+| `AUTH0_AUDIENCE` | — | Optional Auth0 API identifier |
+| `ALLOW_DEMO_RESET` | `false` | Set to `true` in local dev to enable `POST /api/reset` |
 | `PORT` | `3456` | HTTP port |
 | `COMMON_DB_PATH` | `data/common.db` | SQLite database path |
 

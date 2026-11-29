@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -17,6 +18,10 @@ import {
   nextSessionDate
 } from '../public/schedule.js';
 
+export function generateCalendarToken() {
+  return randomBytes(24).toString('base64url');
+}
+
 function ensureColumn(db, table, colName, colDef) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
   if (!cols.includes(colName)) {
@@ -29,11 +34,17 @@ export function createDb(dbPath = ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true });
   }
   const db = new DatabaseSync(dbPath);
+  if (dbPath !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL;');
+  }
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
+      auth0_sub TEXT,
+      calendar_token TEXT,
       name TEXT NOT NULL,
       since TEXT NOT NULL,
       new_here INTEGER NOT NULL DEFAULT 1,
@@ -172,6 +183,8 @@ export function createDb(dbPath = ':memory:') {
   `);
 
   // Safe migrations for existing databases
+  ensureColumn(db, 'users', 'auth0_sub', 'TEXT');
+  ensureColumn(db, 'users', 'calendar_token', 'TEXT');
   ensureColumn(db, 'users', 'city', "TEXT NOT NULL DEFAULT 'Heidelberg'");
   ensureColumn(db, 'users', 'home_lat', 'REAL NOT NULL DEFAULT 49.4055');
   ensureColumn(db, 'users', 'home_lng', 'REAL NOT NULL DEFAULT 8.6900');
@@ -185,10 +198,24 @@ export function createDb(dbPath = ':memory:') {
 
   ensureColumn(db, 'memberships', 'arrived_at', 'INTEGER');
 
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_auth0_sub ON users(auth0_sub) WHERE auth0_sub IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_calendar_token ON users(calendar_token) WHERE calendar_token IS NOT NULL;
+  `);
+
   const count = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
   if (count === 0) {
     seedDatabase(db);
   } else {
+    // Backfill calendar tokens for legacy users
+    const missingTokens = db.prepare("SELECT id FROM users WHERE calendar_token IS NULL OR calendar_token = ''").all();
+    if (missingTokens.length > 0) {
+      const updToken = db.prepare('UPDATE users SET calendar_token = ? WHERE id = ?');
+      for (const row of missingTokens) {
+        updToken.run(generateCalendarToken(), row.id);
+      }
+    }
+
     // Backfill session_attendance from legacy memberships if empty
     const attCount = db.prepare('SELECT COUNT(*) AS c FROM session_attendance').get().c;
     if (attCount === 0) {
@@ -231,14 +258,15 @@ export function seedDatabase(db) {
   `);
 
   const insertUser = db.prepare(`
-    INSERT INTO users (id, name, since, new_here, verified, city, area, home_lat, home_lng, languages, interests, availability, intro)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO users (id, auth0_sub, calendar_token, name, since, new_here, verified, city, area, home_lat, home_lng, languages, interests, availability, intro)
+    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   for (const p of SEED_PEOPLE) {
     const [dLat, dLng] = AREAS[p.area] || AREAS.Bergheim;
     insertUser.run(
       p.id,
+      generateCalendarToken(),
       p.name,
       p.since,
       p.newHere ? 1 : 0,
@@ -330,10 +358,10 @@ export function seedDatabase(db) {
   });
 }
 
-function mapUserRow(row) {
+function mapUserRow(row, { includePrivate = false } = {}) {
   if (!row) return null;
   const [dLat, dLng] = AREAS[row.area] || AREAS.Bergheim;
-  return {
+  const base = {
     id: row.id,
     name: row.name,
     since: row.since,
@@ -341,18 +369,87 @@ function mapUserRow(row) {
     verified: Boolean(row.verified),
     city: row.city || 'Heidelberg',
     area: row.area,
-    homeLat: Number.isFinite(row.home_lat) ? row.home_lat : dLat,
-    homeLng: Number.isFinite(row.home_lng) ? row.home_lng : dLng,
     languages: JSON.parse(row.languages),
     interests: JSON.parse(row.interests),
     availability: JSON.parse(row.availability),
     intro: row.intro
   };
+  if (includePrivate) {
+    base.homeLat = Number.isFinite(row.home_lat) ? row.home_lat : dLat;
+    base.homeLng = Number.isFinite(row.home_lng) ? row.home_lng : dLng;
+    base.calendarToken = row.calendar_token || null;
+  }
+  return base;
 }
 
-export function getUser(db, userId = 'me') {
+export function getUser(db, userId) {
+  if (!userId) return null;
   const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-  return mapUserRow(row);
+  return mapUserRow(row, { includePrivate: true });
+}
+
+export function getUserByAuth0Sub(db, sub) {
+  if (!sub) return null;
+  const row = db.prepare('SELECT * FROM users WHERE auth0_sub = ?').get(sub);
+  return mapUserRow(row, { includePrivate: true });
+}
+
+export function getUserByCalendarToken(db, token) {
+  if (typeof token !== 'string' || token.length < 16) return null;
+  const row = db.prepare('SELECT * FROM users WHERE calendar_token = ?').get(token);
+  return mapUserRow(row, { includePrivate: true });
+}
+
+export function rotateCalendarToken(db, userId) {
+  const token = generateCalendarToken();
+  db.prepare('UPDATE users SET calendar_token = ? WHERE id = ?').run(token, userId);
+  return token;
+}
+
+export function provisionUserFromAuth0(db, claims) {
+  const sub = String(claims?.sub || '').trim();
+  if (!sub) throw new Error('Missing Auth0 sub claim');
+
+  const existing = db.prepare('SELECT * FROM users WHERE auth0_sub = ?').get(sub);
+  if (existing) {
+    let changed = false;
+    let calToken = existing.calendar_token;
+    let verified = existing.verified;
+    if (!calToken) {
+      calToken = generateCalendarToken();
+      changed = true;
+    }
+    if (claims.emailVerified && !verified) {
+      verified = 1;
+      changed = true;
+    }
+    if (changed) {
+      db.prepare('UPDATE users SET calendar_token = ?, verified = ? WHERE id = ?').run(calToken, verified, existing.id);
+    }
+    return { user: getUser(db, existing.id), created: false };
+  }
+
+  const rawName = (claims.name && !claims.name.includes('@') ? claims.name : '')
+    || claims.nickname
+    || (claims.email ? claims.email.split('@')[0] : '')
+    || 'Newcomer';
+  const name = String(rawName).trim().slice(0, 40) || 'Newcomer';
+  const id = 'u' + randomBytes(8).toString('hex');
+  const calToken = generateCalendarToken();
+  const [dLat, dLng] = AREAS.Bergheim;
+
+  try {
+    db.prepare(`
+      INSERT INTO users (id, auth0_sub, calendar_token, name, since, new_here, verified, city, area, home_lat, home_lng, languages, interests, availability, intro)
+      VALUES (?, ?, ?, ?, 'Just arrived', 1, ?, 'Heidelberg', 'Bergheim', ?, ?, '["English"]', '[]', '[]', '')
+    `).run(id, sub, calToken, name, claims.emailVerified ? 1 : 0, dLat, dLng);
+    return { user: getUser(db, id), created: true };
+  } catch (err) {
+    // Handle concurrent first login for the same Auth0 sub
+    const race = db.prepare('SELECT * FROM users WHERE auth0_sub = ?').get(sub);
+    if (race) return { user: mapUserRow(race, { includePrivate: true }), created: false };
+    throw err;
+  }
 }
 
 export function createNotification(db, { userId, type, groupId = null, title, body, link = '' }) {
@@ -426,14 +523,17 @@ export function computeSuggestion(group, me, friendIds) {
   return { score, reasons: reasons.slice(0, 2), matchedInterestCount };
 }
 
-export function getFullState(db, currentUserId = 'me', nowTs = Date.now()) {
+export function getFullState(db, currentUserId, nowTs = Date.now()) {
   const peopleRows = db.prepare('SELECT * FROM users').all();
   const people = {};
+  let meRow = null;
   for (const r of peopleRows) {
-    people[r.id] = mapUserRow(r);
+    people[r.id] = mapUserRow(r, { includePrivate: false });
+    if (r.id === currentUserId) meRow = r;
   }
 
-  const me = people[currentUserId] || getUser(db, 'me');
+  const me = mapUserRow(meRow, { includePrivate: true });
+  if (!me) throw new Error('User not found');
   const friendRows = db.prepare('SELECT friend_id FROM friendships WHERE user_id = ?').all(me.id);
   const friends = friendRows.map(r => r.friend_id);
   const friendSet = new Set(friends);
@@ -642,20 +742,22 @@ export function getFullState(db, currentUserId = 'me', nowTs = Date.now()) {
 
     const fullGroup = {
       ...parsedBase,
+      spot: isCurrentMember ? parsedBase.spot : '',
       currentSessionDate,
       lastSessionYmd,
-      inRatingWindow: isInRatingWindow(parsedBase, nowTs),
-      lastSessionAttendees,
+      inRatingWindow: isCurrentMember && isInRatingWindow(parsedBase, nowTs),
+      lastSessionAttendees: isCurrentMember ? lastSessionAttendees : [],
       members,
       rsvp,
-      arrived,
-      arrivalNotes,
-      welcomeBuddies,
+      arrived: isCurrentMember ? arrived : {},
+      arrivalNotes: isCurrentMember ? arrivalNotes : {},
+      welcomeBuddies: isCurrentMember ? welcomeBuddies : [],
       joinedAt,
       skippedDates,
-      chat,
+      chat: isCurrentMember ? chat : [],
       previewChat,
       waitlist: gWaitlist,
+      waitlistCount: gWaitlist.length,
       waitlistPos,
       myRating: myRatingRow ? myRatingRow.rating : null,
       membersMeta
@@ -691,6 +793,7 @@ export function getFullState(db, currentUserId = 'me', nowTs = Date.now()) {
   const notifications = [...dynamicReminders, ...storedNotifs];
 
   return {
+    authenticated: true,
     me,
     people,
     friends,
@@ -698,5 +801,108 @@ export function getFullState(db, currentUserId = 'me', nowTs = Date.now()) {
     wishes: wishRows,
     wishCounts,
     notifications
+  };
+}
+
+export function getPublicState(db, nowTs = Date.now()) {
+  const peopleRows = db.prepare('SELECT * FROM users').all();
+  const peopleById = new Map(peopleRows.map(r => [r.id, r]));
+  const groupRows = db.prepare('SELECT * FROM groups WHERE friends_only = 0 ORDER BY created_at DESC').all();
+  const memberRows = db.prepare('SELECT group_id, user_id, joined_at FROM memberships ORDER BY joined_at ASC').all();
+  const waitlistRows = db.prepare('SELECT group_id, user_id FROM waitlist ORDER BY joined_at ASC').all();
+  const allWishRows = db.prepare('SELECT cat, area FROM wishlist').all();
+
+  const wishCounts = {};
+  for (const w of allWishRows) {
+    wishCounts[w.cat] = (wishCounts[w.cat] || 0) + 1;
+  }
+
+  const publicUserIds = new Set();
+  const groups = groupRows.map(g => {
+    const members = memberRows.filter(m => m.group_id === g.id).map(m => m.user_id);
+    publicUserIds.add(g.host);
+    if (g.co_host) publicUserIds.add(g.co_host);
+    for (const uid of members) publicUserIds.add(uid);
+
+    const parsedBase = {
+      id: g.id,
+      name: g.name,
+      cat: g.cat,
+      date: g.date,
+      time: g.time,
+      duration: g.duration,
+      weekly: Boolean(g.weekly),
+      desc: g.desc,
+      place: g.place,
+      area: g.area,
+      city: g.city || 'Heidelberg',
+      spot: '',
+      tips: g.tips || '',
+      icebreaker: '',
+      lang: JSON.parse(g.lang),
+      langLevel: g.lang_level || 'all',
+      cost: g.cost,
+      size: g.size,
+      host: g.host,
+      coHost: g.co_host || null,
+      friendsOnly: false,
+      lat: g.lat,
+      lng: g.lng,
+      pausedUntil: g.paused_until || null
+    };
+
+    const nextSess = nextSessionDate(parsedBase, nowTs, false);
+    const currentSessionDate = ymd(nextSess);
+    const gWaitlistCount = waitlistRows.filter(w => w.group_id === g.id).length;
+    const distKm = computeDistanceKm('Bergheim', g.lat, g.lng);
+
+    return {
+      ...parsedBase,
+      currentSessionDate,
+      lastSessionYmd: null,
+      inRatingWindow: false,
+      lastSessionAttendees: [],
+      members,
+      rsvp: {},
+      arrived: {},
+      arrivalNotes: {},
+      welcomeBuddies: [],
+      joinedAt: {},
+      skippedDates: [],
+      chat: [],
+      previewChat: null,
+      waitlist: [],
+      waitlistCount: gWaitlistCount,
+      waitlistPos: 0,
+      myRating: null,
+      membersMeta: [],
+      distKm: Number(distKm.toFixed(2)),
+      matchScore: 0,
+      matchReasons: [],
+      matchedInterestCount: 0
+    };
+  });
+
+  const people = {};
+  for (const uid of publicUserIds) {
+    const row = peopleById.get(uid);
+    if (row) {
+      people[uid] = {
+        ...mapUserRow(row, { includePrivate: false }),
+        mutualFriendCount: 0,
+        metCount: 0
+      };
+    }
+  }
+
+  return {
+    authenticated: false,
+    me: null,
+    people,
+    friends: [],
+    groups,
+    wishes: [],
+    wishCounts,
+    notifications: []
   };
 }

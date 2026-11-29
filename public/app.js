@@ -1,6 +1,14 @@
 import { CATS, svg } from './icons.js';
 import { AREAS, initDiscoverMap, initMiniMap, initLocationPicker } from './map.js';
 import {
+  clearAuthError,
+  getAccessToken,
+  getAuthState,
+  initAuth,
+  login,
+  logout
+} from './auth.js';
+import {
   isDatePaused,
   isInRatingWindow,
   isNearMeetup,
@@ -19,17 +27,19 @@ const LANG_LEVELS = {
 };
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const AV_HUES = ['#2F80ED', '#E8590C', '#0CA678', '#D6336C', '#F08C00', '#1098AD', '#2B8A3E', '#9C6B3F'];
-const USER_STORAGE_KEY = 'common-user-id';
 
-function getUserId() {
-  try { return localStorage.getItem(USER_STORAGE_KEY) || 'me'; } catch { return 'me'; }
-}
-
-function setUserId(uid) {
-  try { localStorage.setItem(USER_STORAGE_KEY, uid); } catch {}
-}
-
-let state = { me: null, people: {}, friends: [], groups: [], wishes: [], wishCounts: {}, notifications: [] };
+let state = {
+  authenticated: false,
+  allowDemoReset: false,
+  auth: { configured: false },
+  me: null,
+  people: {},
+  friends: [],
+  groups: [],
+  wishes: [],
+  wishCounts: {},
+  notifications: []
+};
 const ui = {
   cat: 'all',
   lang: 'any',
@@ -99,41 +109,53 @@ function calLinks(g) {
   if (g.weekly) gp.set('recur', 'RRULE:FREQ=WEEKLY');
   const op = new URLSearchParams({ subject: g.name, startdt: iso(s), enddt: iso(e), location: loc, body: details });
   return {
-    ics: `/api/groups/${encodeURIComponent(g.id)}/calendar.ics?user=${encodeURIComponent(getUserId())}`,
+    ics: state.me?.calendarToken
+      ? `/api/groups/${encodeURIComponent(g.id)}/calendar.ics?token=${encodeURIComponent(state.me.calendarToken)}`
+      : `/api/groups/${encodeURIComponent(g.id)}/calendar.ics`,
     google: 'https://calendar.google.com/calendar/render?' + gp,
     outlook: 'https://outlook.live.com/calendar/0/deeplink/compose?' + op
   };
 }
 
 function personalCalUrls() {
-  const uid = encodeURIComponent(getUserId());
-  const httpPath = `/api/users/${uid}/calendar.ics`;
-  const fullHttp = `${location.origin}${httpPath}`;
-  const webcalUrl = fullHttp.replace(/^https?:/, 'webcal:');
+  const token = state.me?.calendarToken ? encodeURIComponent(state.me.calendarToken) : '';
+  const httpPath = token ? `/api/calendar/${token}.ics` : '';
+  const fullHttp = httpPath ? `${location.origin}${httpPath}` : '';
+  const webcalUrl = fullHttp ? fullHttp.replace(/^https?:/, 'webcal:') : '';
   return { httpPath, fullHttp, webcalUrl };
 }
 
 /* API */
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      'X-User-Id': getUserId(),
-      ...(opts.headers || {})
-    },
-    ...opts
-  });
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(opts.headers || {})
+  };
+  if (getAuthState().authenticated) {
+    const token = await getAccessToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+  const res = await fetch(url, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Request failed');
+  if (!res.ok) {
+    const err = new Error(data.error || 'Request failed');
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
 function mergeState(res) {
   state = {
-    me: res.me,
-    people: res.people,
-    friends: res.friends,
-    groups: res.groups,
+    authenticated: Boolean(res.authenticated && res.me),
+    allowDemoReset: Boolean(res.allowDemoReset),
+    auth: res.auth || { configured: false },
+    me: res.me || null,
+    people: res.people || {},
+    friends: res.friends || [],
+    groups: res.groups || [],
     wishes: res.wishes || [],
     wishCounts: res.wishCounts || {},
     notifications: res.notifications || []
@@ -143,48 +165,75 @@ function mergeState(res) {
 /* Live SSE */
 let eventSource = null;
 let sseRefreshTimer = null;
+let sseReconnectTimer = null;
+let sseRetryMs = 1500;
 
-function connectEvents() {
-  if (eventSource) { eventSource.close(); eventSource = null; }
-  if (typeof EventSource === 'undefined') return;
+function disconnectEvents() {
+  clearTimeout(sseReconnectTimer);
+  sseReconnectTimer = null;
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+}
 
-  eventSource = new EventSource(`/api/events?user=${encodeURIComponent(getUserId())}`);
-  eventSource.onmessage = e => {
-    try {
-      const msg = JSON.parse(e.data);
-      if (msg.type === 'state_changed') {
-        clearTimeout(sseRefreshTimer);
-        sseRefreshTimer = setTimeout(async () => {
-          const active = document.activeElement;
-          // Don't interrupt user typing in multi-field forms
-          if (active && active.closest && (active.closest('#start-form') || active.closest('#profile-form'))) return;
-          const savedVal = active && (active.id === 'chat-input' || active.id === 'arrival-note-input') ? active.value : null;
-          const savedId = active?.id || null;
-          try {
-            const res = await api('/api/state');
-            mergeState(res);
-            render();
-            if (savedId && savedVal !== null) {
-              const el = document.getElementById(savedId);
-              if (el) {
-                el.value = savedVal;
-                el.focus({ preventScroll: true });
+async function connectEvents() {
+  disconnectEvents();
+  if (typeof EventSource === 'undefined' || !state.authenticated || !state.me) return;
+
+  try {
+    const { ticket } = await api('/api/events/ticket', { method: 'POST' });
+    if (!ticket || !state.authenticated) return;
+    eventSource = new EventSource(`/api/events?ticket=${encodeURIComponent(ticket)}`);
+    eventSource.onopen = () => { sseRetryMs = 1500; };
+    eventSource.onmessage = e => {
+      try {
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'state_changed') {
+          clearTimeout(sseRefreshTimer);
+          sseRefreshTimer = setTimeout(async () => {
+            const active = document.activeElement;
+            // Don't interrupt user typing in multi-field forms
+            if (active && active.closest && (active.closest('#start-form') || active.closest('#profile-form'))) return;
+            const savedVal = active && (active.id === 'chat-input' || active.id === 'arrival-note-input') ? active.value : null;
+            const savedId = active?.id || null;
+            try {
+              const res = await api('/api/state');
+              mergeState(res);
+              render();
+              if (savedId && savedVal !== null) {
+                const el = document.getElementById(savedId);
+                if (el) {
+                  el.value = savedVal;
+                  el.focus({ preventScroll: true });
+                }
               }
-            }
-          } catch {}
-        }, 180);
-      }
-    } catch {}
-  };
+            } catch {}
+          }, 180);
+        }
+      } catch {}
+    };
+    eventSource.onerror = () => {
+      disconnectEvents();
+      if (!state.authenticated) return;
+      const delay = sseRetryMs;
+      sseRetryMs = Math.min(sseRetryMs * 2, 15000);
+      sseReconnectTimer = setTimeout(() => { connectEvents(); }, delay);
+    };
+  } catch {}
 }
 
 async function loadState() {
   const res = await api('/api/state');
   mergeState(res);
-  connectEvents();
-  if (state.me && state.me.interests.length === 0 && state.me.availability.length === 0) {
-    ui.onboarding = 1;
-    renderOnboarding();
+  if (state.authenticated && state.me) {
+    connectEvents();
+    if (state.me.interests.length === 0 && state.me.availability.length === 0) {
+      ui.onboarding = 1;
+      renderOnboarding();
+    }
+  } else {
+    disconnectEvents();
   }
   render();
 }
@@ -311,18 +360,21 @@ function discoverView() {
       ${FAV.map(k => chip(k, CATS[k].label, k)).join('')}
       ${extra}
       <button type="button" class="chip" data-act="more" data-key="more" aria-haspopup="dialog">${svg('grid', 16)}More activities</button>
-      <button type="button" class="chip" data-act="toggle-friends" data-key="f-friends" aria-pressed="${ui.friendsOnly}">${svg('heart', 15)}Friends</button>
+      ${state.authenticated ? `<button type="button" class="chip" data-act="toggle-friends" data-key="f-friends" aria-pressed="${ui.friendsOnly}">${svg('heart', 15)}Friends</button>` : ''}
       <button type="button" class="chip" data-act="toggle-new-here" data-key="f-new-here" aria-pressed="${ui.newHereOnly}">${svg('spark', 15)}New here</button>
     </div>
     <div class="tools">
-      <label class="select"><span class="sr-only">Sort</span><select id="f-sort" data-filter="sort" data-key="f-sort">${opts([['suggested', 'Suggested for you'], ['closest', 'Closest first']], ui.sort)}</select></label>
+      <label class="select"><span class="sr-only">Sort</span><select id="f-sort" data-filter="sort" data-key="f-sort">${opts(state.authenticated ? [['suggested', 'Suggested for you'], ['closest', 'Closest first']] : [['closest', 'Closest first']], state.authenticated ? ui.sort : 'closest')}</select></label>
       <label class="select"><span class="sr-only">Language</span><select id="f-lang" data-filter="lang" data-key="f-lang">${opts([['any', 'Any language'], ...LANGS.map(l => [l, l])], ui.lang)}</select></label>
       <label class="select"><span class="sr-only">Distance</span><select id="f-dist" data-filter="dist" data-key="f-dist">${opts([['any', 'Any distance'], ['1', 'Within 1 km'], ['2', 'Within 2 km'], ['3', 'Within 3 km'], ['10', 'Within 10 km']], ui.dist)}</select></label>
       <div class="seg" role="group" aria-label="Show as"><button type="button" data-act="view" data-val="list" data-key="v-list" aria-pressed="${ui.view === 'list'}">${svg('list', 16)}List</button><button type="button" data-act="view" data-val="map" data-key="v-map" aria-pressed="${ui.view === 'map'}">${svg('map', 16)}Map</button></div>
     </div>
   </div>`;
 
-  const line = `<div class="result-line"><span>${list.length} ${list.length === 1 ? 'group' : 'groups'}${ui.cat !== 'all' ? ' for ' + CATS[ui.cat].label.toLowerCase() : ''} · ${ui.sort === 'suggested' ? 'ranked by your interests & availability' : 'closest to ' + esc(state.me.area)}</span></div>`;
+  const sortSummary = state.authenticated && ui.sort === 'suggested'
+    ? 'ranked by your interests & availability'
+    : 'closest to ' + esc(state.me?.area || 'Heidelberg');
+  const line = `<div class="result-line"><span>${list.length} ${list.length === 1 ? 'group' : 'groups'}${ui.cat !== 'all' ? ' for ' + CATS[ui.cat].label.toLowerCase() : ''} · ${sortSummary}</span></div>`;
 
   const wishKey = ui.cat;
   const wishCount = ui.cat !== 'all' ? (state.wishCounts?.[wishKey] || 0) : 0;
@@ -344,11 +396,13 @@ function discoverView() {
     const side = next
       ? `<section class="panel next-card" aria-labelledby="next-h"><h2 id="next-h">Coming up</h2><p class="when">${esc(fmt(nextSession(next), { weekday: 'long', day: 'numeric', month: 'long' }))} · ${next.time}</p><p>${esc(next.name)}<br><span class="muted">${esc(next.place)}, ${esc(next.area)}</span></p><a class="btn btn-secondary" href="#my-groups">See your week</a></section>`
       : `<section class="panel" aria-labelledby="how-h"><h2 id="how-h">How it works</h2><ol class="steps"><li>Find a small group near you that meets every week.</li><li>Join and say hello in the group chat.</li><li>Each week, tap Going or Skip. Skipping keeps your place.</li><li>Add familiar faces as friends and keep showing up.</li></ol></section>`;
-    const profileCard = `<section class="panel next-card" aria-labelledby="prof-h"><h2 id="prof-h">Your suggestions</h2><p class="muted">Tailored for <strong>${esc(state.me.name)}</strong> in ${esc(state.me.area)}, ${esc(state.me.city || 'Heidelberg')} (${state.me.interests.slice(0, 3).map(esc).join(', ') || 'all interests'}).</p><a class="btn btn-secondary btn-sm" href="#profile">Edit location &amp; interests</a></section>`;
+    const profileCard = state.authenticated && state.me
+      ? `<section class="panel next-card" aria-labelledby="prof-h"><h2 id="prof-h">Your suggestions</h2><p class="muted">Tailored for <strong>${esc(state.me.name)}</strong> in ${esc(state.me.area)}, ${esc(state.me.city || 'Heidelberg')} (${state.me.interests.slice(0, 3).map(esc).join(', ') || 'all interests'}).</p><a class="btn btn-secondary btn-sm" href="#profile">Edit location &amp; interests</a></section>`
+      : `<section class="panel next-card" aria-labelledby="join-h"><h2 id="join-h">Join a group</h2><p class="muted">Sign in to get personalised suggestions, join meetups, chat with members, and sync your calendar.</p><div class="form-actions"><button type="button" class="btn btn-primary btn-sm" data-act="signup">Sign up</button><button type="button" class="btn btn-secondary btn-sm" data-act="login">Log in</button></div></section>`;
     body = `<div class="discover"><div>${line}${list.length ? `<div class="results">${list.map(g => cardHTML(g)).join('')}</div>` : empty}</div><aside class="side">${side}${profileCard}</aside></div>`;
   }
 
-  return `<div class="page-head"><h1 tabindex="-1">Find your people in ${esc(state.me.city || 'Heidelberg')}</h1><p class="lead">Small groups that meet every week, so new faces become familiar ones.</p></div>${toolbar}${body}`;
+  return `<div class="page-head"><h1 tabindex="-1">Find your people in ${esc(state.me?.city || 'Heidelberg')}</h1><p class="lead">Small groups that meet every week, so new faces become familiar ones.</p></div>${toolbar}${body}`;
 }
 
 function msgHTML(m, g) {
@@ -369,18 +423,21 @@ function msgHTML(m, g) {
 
 function groupView(g) {
   const c = CATS[g.cat];
+  const signedIn = Boolean(state.authenticated && state.me);
+  const myId = state.me?.id || null;
   const member = isMember(g);
   const host = person(g.host);
   const coHost = g.coHost ? person(g.coHost) : null;
   const full = g.members.length >= g.size;
   const nn = newCount(g);
   const s = nextSession(g);
-  const my = g.rsvp[state.me.id];
+  const my = myId ? g.rsvp[myId] : null;
   const going = countRsvp(g, 'going');
   const skip = countRsvp(g, 'skip');
   const onWl = isOnWaitlist(g);
+  const wlCount = Number.isFinite(g.waitlistCount) ? g.waitlistCount : (g.waitlist?.length || 0);
   const buddies = (g.welcomeBuddies || []).filter(id => g.members.includes(id));
-  const iAmBuddy = buddies.includes(state.me.id);
+  const iAmBuddy = Boolean(myId && buddies.includes(myId));
 
   const pauseBanner = isPaused(g)
     ? `<div class="pause-banner" role="alert"><strong>Group on pause until ${esc(fmt(new Date(g.pausedUntil), { weekday: 'long', day: 'numeric', month: 'long' }))}</strong><span class="muted">The host has paused this group for 2 weeks.</span></div>`
@@ -397,8 +454,8 @@ function groupView(g) {
   const links = calLinks(g);
   const nearMeetup = isNearMeetup(g);
   const arrivedIds = Object.keys(g.arrived || {}).filter(id => g.members.includes(id));
-  const iAmHere = arrivedIds.includes(state.me.id);
-  const myArrivalNote = (g.arrivalNotes && g.arrivalNotes[state.me.id]) || '';
+  const iAmHere = Boolean(myId && arrivedIds.includes(myId));
+  const myArrivalNote = (myId && g.arrivalNotes && g.arrivalNotes[myId]) || '';
 
   const arrivalBlock = nearMeetup
     ? `<div class="arrival-block" aria-live="polite">
@@ -474,9 +531,9 @@ function groupView(g) {
       </form>`
     : '';
 
-  const spinoffBanner = !member && full && (g.waitlist?.length || 0) >= 2
+  const spinoffBanner = signedIn && !member && full && wlCount >= 2
     ? `<div class="spinoff-banner">
-        <strong>${g.waitlist.length} people are waiting for a spot</strong>
+        <strong>${wlCount} people are waiting for a spot</strong>
         <span>Want to start a second small ${esc(c.label.toLowerCase())} table on another day and invite the waitlist?</span>
         <div><button type="button" class="btn btn-primary btn-sm" data-act="spinoff" data-id="${g.id}">${svg('plus', 14)}Start a spin-off group</button></div>
       </div>`
@@ -484,7 +541,7 @@ function groupView(g) {
 
   const act = member
     ? `<section class="panel g-act" aria-labelledby="act-h">
-        <div class="act-head"><div><h2 id="act-h">Next meetup</h2><p class="big-date">${esc(fmt(s, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${g.time}</p><p class="muted">${g.duration} min · ${esc(g.place)}, ${esc(g.area)}</p></div>${g.host === state.me.id ? "<span class=\"pill pill-going\">You're hosting</span>" : g.coHost === state.me.id ? "<span class=\"pill pill-going\">Co-host</span>" : ''}</div>
+        <div class="act-head"><div><h2 id="act-h">Next meetup</h2><p class="big-date">${esc(fmt(s, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${g.time}</p><p class="muted">${g.duration} min · ${esc(g.place)}, ${esc(g.area)}</p></div>${g.host === myId ? "<span class=\"pill pill-going\">You're hosting</span>" : g.coHost === myId ? "<span class=\"pill pill-going\">Co-host</span>" : ''}</div>
         <div class="spot">${svg('pin', 18)}<span><strong>Meeting spot</strong><br>${esc(g.spot)}</span></div>
         <p class="q" id="rsvp-q">Are you coming this week?</p>
         <div class="seg seg-rsvp" role="group" aria-labelledby="rsvp-q"><button type="button" data-act="rsvp" data-id="${g.id}" data-val="going" data-key="rsvp-going" aria-pressed="${my === 'going'}">${svg('check', 16)}Going</button><button type="button" data-act="rsvp" data-id="${g.id}" data-val="skip" data-key="rsvp-skip" aria-pressed="${my === 'skip'}">Skip this week</button></div>
@@ -496,24 +553,34 @@ function groupView(g) {
         ${isHostOrCoHost(g) ? `<div class="host-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-act="pause" data-id="${g.id}" data-key="pause-btn">${svg('clock', 14)}${isPaused(g) ? 'Resume group' : 'Pause for 2 weeks'}</button>
           <button type="button" class="btn btn-secondary btn-sm" data-act="toggle-host-notes" data-id="${g.id}">Edit icebreaker &amp; tips</button>
-          ${g.host === state.me.id ? `<a class="btn btn-secondary btn-sm" href="#edit-group-${g.id}">${svg('edit', 14)}Edit group</a><button type="button" class="btn btn-secondary btn-sm" data-act="cohost" data-id="${g.id}">Set co-host</button><button type="button" class="btn btn-secondary btn-sm" data-act="transfer" data-id="${g.id}" data-key="transfer-btn">${svg('users', 14)}Transfer hosting</button>` : ''}
+          ${g.host === myId ? `<a class="btn btn-secondary btn-sm" href="#edit-group-${g.id}">${svg('edit', 14)}Edit group</a><button type="button" class="btn btn-secondary btn-sm" data-act="cohost" data-id="${g.id}">Set co-host</button><button type="button" class="btn btn-secondary btn-sm" data-act="transfer" data-id="${g.id}" data-key="transfer-btn">${svg('users', 14)}Transfer hosting</button>` : ''}
         </div>${hostEditForm}` : ''}
       </section>`
-    : `<section class="panel g-act" aria-labelledby="act-h">
-        <h2 id="act-h">${full ? (onWl ? 'On the waitlist' : 'This group is full') : 'Join this group'}</h2>
-        <div class="places"><span class="stack">${g.members.map(id => avatar(id)).join('')}</span><span><strong>${g.members.length} of ${g.size}</strong> places taken</span>${nn ? `<span class="badge-new">${nn} new here</span>` : ''}</div>
-        ${(() => {
-          const goingNewcomers = g.members.filter(id => g.rsvp[id] === 'going' && id !== state.me?.id && person(id)?.newHere);
-          return goingNewcomers.length > 0
-            ? `<p class="note" style="margin-top:10px">${svg('spark', 13)} ${goingNewcomers.length === 1 ? person(goingNewcomers[0]).name + ' is new here too and coming this week.' : goingNewcomers.length + ' people new here are coming this week.'}</p>`
-            : '';
-        })()}
-        ${full
-          ? `<div class="join-row"><button type="button" class="btn ${onWl ? 'btn-going' : 'btn-secondary'}" data-act="waitlist" data-id="${g.id}" data-key="waitlist-btn">${onWl ? svg('check', 16) + `On waitlist (position ${g.waitlistPos})` : svg('users', 16) + `Join waitlist${g.waitlist?.length > 0 ? ` · ${g.waitlist.length} waiting` : ''}`}</button><span class="note" style="margin:0">We'll notify you when a spot opens up.</span></div>`
-          : `<div class="join-row"><button type="button" class="btn btn-primary" data-act="join" data-id="${g.id}" data-key="join">Join group</button><span class="note" style="margin:0">You can skip any week without leaving.</span></div>`
-        }
-        ${spinoffBanner}
-      </section>`;
+    : !signedIn
+      ? `<section class="panel g-act" aria-labelledby="act-h">
+          <h2 id="act-h">${full ? 'This group is full' : 'Join this group'}</h2>
+          <div class="places"><span class="stack">${g.members.map(id => avatar(id)).join('')}</span><span><strong>${g.members.length} of ${g.size}</strong> places taken</span>${nn ? `<span class="badge-new">${nn} new here</span>` : ''}</div>
+          <div class="join-row">
+            <button type="button" class="btn btn-primary" data-act="signup">Sign up to ${full ? 'join waitlist' : 'join group'}</button>
+            <button type="button" class="btn btn-secondary" data-act="login">Log in</button>
+            <span class="note" style="margin:0">Sign in to claim a spot, RSVP, and view group chat.</span>
+          </div>
+        </section>`
+      : `<section class="panel g-act" aria-labelledby="act-h">
+          <h2 id="act-h">${full ? (onWl ? 'On the waitlist' : 'This group is full') : 'Join this group'}</h2>
+          <div class="places"><span class="stack">${g.members.map(id => avatar(id)).join('')}</span><span><strong>${g.members.length} of ${g.size}</strong> places taken</span>${nn ? `<span class="badge-new">${nn} new here</span>` : ''}</div>
+          ${(() => {
+            const goingNewcomers = g.members.filter(id => g.rsvp[id] === 'going' && id !== myId && person(id)?.newHere);
+            return goingNewcomers.length > 0
+              ? `<p class="note" style="margin-top:10px">${svg('spark', 13)} ${goingNewcomers.length === 1 ? person(goingNewcomers[0]).name + ' is new here too and coming this week.' : goingNewcomers.length + ' people new here are coming this week.'}</p>`
+              : '';
+          })()}
+          ${full
+            ? `<div class="join-row"><button type="button" class="btn ${onWl ? 'btn-going' : 'btn-secondary'}" data-act="waitlist" data-id="${g.id}" data-key="waitlist-btn">${onWl ? svg('check', 16) + `On waitlist (position ${g.waitlistPos})` : svg('users', 16) + `Join waitlist${wlCount > 0 ? ` · ${wlCount} waiting` : ''}`}</button><span class="note" style="margin:0">We'll notify you when a spot opens up.</span></div>`
+            : `<div class="join-row"><button type="button" class="btn btn-primary" data-act="join" data-id="${g.id}" data-key="join">Join group</button><span class="note" style="margin:0">You can skip any week without leaving.</span></div>`
+          }
+          ${spinoffBanner}
+        </section>`;
 
   const mini = `<div id="leaflet-mini-${g.id}" style="height:200px;border-radius:var(--r-md);border:1px solid var(--line);overflow:hidden;margin-top:16px;"></div>`;
   const side = `<aside class="g-side">
@@ -538,15 +605,15 @@ function groupView(g) {
         const r = g.rsvp[id];
         const meta = getMemberMeta(g, id);
         const streakLabel = meta.weeksIn >= 2 ? `<span class="streak-label">Wk ${meta.weeksIn}</span>` : '';
-        const metLabel = id !== state.me.id && p.metCount > 0 ? `<span class="met-tag">Met ${p.metCount}×</span>` : '';
+        const metLabel = signedIn && id !== myId && p.metCount > 0 ? `<span class="met-tag">Met ${p.metCount}×</span>` : '';
         const inactiveLabel = meta.inactive ? `<span class="inactive-tag">Away 3+ wks</span>` : '';
         const isBuddy = buddies.includes(id);
-        return `<li class="member"><button type="button" class="member-btn" data-act="profile" data-uid="${id}">${avatar(id)}<span class="member-text"><strong>${esc(p.name)}${p.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}${isFriend(id) ? '<span class="badge-friend">Friend</span>' : ''}${id === g.host ? '<span class="muted" style="font-weight:500;font-size:13px">· Host</span>' : id === g.coHost ? '<span class="muted" style="font-weight:500;font-size:13px">· Co-host</span>' : ''}${isBuddy ? '<span class="badge-new">Buddy</span>' : ''}</strong><span>${esc(p.since)}${p.interests.length ? ' · ' + esc(p.interests.join(', ')) : ''}</span></span>${metLabel}${streakLabel}${inactiveLabel}</button>${p.newHere && id !== state.me.id ? '<span class="badge-new">New here</span>' : ''}${member && r === 'going' ? `<span class="pill pill-going">${svg('check', 12)}Going</span>` : ''}</li>`;
+        return `<li class="member"><button type="button" class="member-btn" data-act="profile" data-uid="${id}">${avatar(id)}<span class="member-text"><strong>${esc(p.name)}${p.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}${isFriend(id) ? '<span class="badge-friend">Friend</span>' : ''}${id === g.host ? '<span class="muted" style="font-weight:500;font-size:13px">· Host</span>' : id === g.coHost ? '<span class="muted" style="font-weight:500;font-size:13px">· Co-host</span>' : ''}${isBuddy ? '<span class="badge-new">Buddy</span>' : ''}</strong><span>${esc(p.since)}${p.interests.length ? ' · ' + esc(p.interests.join(', ')) : ''}</span></span>${metLabel}${streakLabel}${inactiveLabel}</button>${p.newHere && id !== myId ? '<span class="badge-new">New here</span>' : ''}${member && r === 'going' ? `<span class="pill pill-going">${svg('check', 12)}Going</span>` : ''}</li>`;
       }).join('')}</ul>
     </section>
   </aside>`;
 
-  const previewChatHtml = !member && g.previewChat?.length
+  const previewChatHtml = signedIn && !member && g.previewChat?.length
     ? `<div class="chat-preview-wrap" aria-hidden="true"><div class="chat-preview">${g.previewChat.map(m => {
         const p = person(m.from);
         return `<div class="preview-msg"><span class="pm-name">${esc(p?.name || '...')}</span><span class="pm-text">${esc(m.text)}</span></div>`;
@@ -567,10 +634,10 @@ function groupView(g) {
           ? `<form class="plan-form" id="plan-form" data-id="${g.id}" autocomplete="off"><div class="field"><label for="plan-what">What do you want to do?</label><input type="text" id="plan-what" name="what" maxlength="80" placeholder="Christmas market after the run" data-key="plan-what" required></div><div class="field"><label for="plan-when">When?</label><input type="text" id="plan-when" name="when" maxlength="40" placeholder="Saturday, 16:00" data-key="plan-when" required></div><div class="pf-actions"><button class="btn btn-primary btn-sm" type="submit">Share plan</button><button class="btn btn-secondary btn-sm" type="button" data-act="plan-toggle">Cancel</button></div></form>`
           : `<div class="chat-tools"><span class="note" style="margin:0">Want to meet outside the weekly slot?</span><button type="button" class="btn btn-secondary btn-sm" data-act="plan-toggle" data-key="plan-open">${svg('spark', 16)}Suggest an extra plan</button></div>`}
       </section>`
-    : `<section class="panel g-chat" id="chat" aria-labelledby="chat-h"><h2 id="chat-h">Group chat</h2>${previewChatHtml}<div class="locked">${svg('lock', 20)}<span>Join to read the chat, see the exact meeting spot and say hello before your first meetup.</span></div></section>`;
+    : `<section class="panel g-chat" id="chat" aria-labelledby="chat-h"><h2 id="chat-h">Group chat</h2>${previewChatHtml}<div class="locked">${svg('lock', 20)}<span>${signedIn ? 'Join to read the chat, see the exact meeting spot and say hello before your first meetup.' : 'Log in and join to read the chat, see the exact meeting spot and say hello before your first meetup.'}</span></div></section>`;
 
   let leave = '';
-  if (member && g.host !== state.me.id) {
+  if (member && g.host !== myId) {
     leave = ui.leave
       ? `<div class="g-leave"><div class="confirm" role="group" aria-labelledby="leave-q"><p id="leave-q">Leave ${esc(g.name)}? You can join again later if there is a free place.</p><button type="button" class="btn btn-primary btn-sm" data-act="leave-confirm" data-id="${g.id}" data-key="leave-yes">Leave group</button><button type="button" class="btn btn-secondary btn-sm" data-act="leave-cancel" data-key="leave-no">Stay</button></div></div>`
       : `<div class="g-leave"><button type="button" class="btn-link" data-act="leave" data-key="leave">Leave group</button></div>`;
@@ -643,13 +710,14 @@ function calendarView() {
   };
 
   const calUrls = personalCalUrls();
-  const subCard = mine.length
+  const subCard = mine.length && calUrls.httpPath
     ? `<section class="panel cal-sub-card">
-        <div><h2 style="font-size:17px">Live calendar subscription</h2><p class="muted" style="font-size:14px">Syncs all your groups automatically and excludes skipped or paused weeks.</p></div>
+        <div><h2 style="font-size:17px">Live calendar subscription</h2><p class="muted" style="font-size:14px">Syncs all your groups automatically via a private feed URL and excludes skipped or paused weeks.</p></div>
         <div class="cal-sub-actions">
           <a class="btn btn-primary btn-sm" href="${calUrls.webcalUrl}">${svg('calendar', 15)}Subscribe (webcal)</a>
           <a class="btn btn-secondary btn-sm" href="${calUrls.httpPath}" download>${svg('download', 15)}Download all .ics</a>
           <button type="button" class="btn btn-secondary btn-sm" data-act="copy-cal">${svg('copy', 15)}Copy feed URL</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-act="rotate-cal">Reset link</button>
         </div>
       </section>`
     : '';
@@ -722,6 +790,7 @@ function startView() {
 
 function profileView() {
   const me = state.me;
+  const authUser = getAuthState().user;
   const allInterestLabels = Object.values(CATS).map(c => c.label);
   const friendList = state.friends.map(id => person(id)).filter(Boolean);
 
@@ -742,7 +811,7 @@ function profileView() {
           <ul id="p-loc-results" class="loc-results" hidden></ul>
           <div id="p-loc-map" style="height:200px;border-radius:var(--r-md);border:1px solid var(--line);overflow:hidden;"></div>
         </div>
-        <div class="field"><label class="check-row" for="p-verified"><input type="checkbox" id="p-verified" name="verified"${me.verified ? ' checked' : ''}>Verified profile badge</label></div>
+        <div class="field"><span class="label">Verification</span><div class="verified-status">${me.verified ? `<span class="badge-verified">${svg('shield', 12)}Verified</span><span class="muted">Email verified via Auth0</span>` : '<span class="muted">Verify your email in Auth0 to earn the Verified badge.</span>'}</div></div>
         <div class="field"><label for="p-intro">Short intro</label><textarea id="p-intro" name="intro" maxlength="200">${esc(me.intro)}</textarea></div>
       </fieldset>
       <fieldset><legend>Interests, languages &amp; availability</legend>
@@ -758,9 +827,10 @@ function profileView() {
         : '<p class="note">Click any member or host on a group page to add them as a familiar face.</p>'}
     </section>
     <section class="panel">
-      <div class="h-row"><h2>Switch persona or create account</h2><span class="muted">Test multi-user chat, waitlists &amp; friends-only groups</span></div>
+      <div class="h-row"><h2>Account</h2><span class="muted">Signed in with Auth0</span></div>
+      ${authUser?.email ? `<p class="muted" style="margin:8px 0 0">${esc(authUser.email)}</p>` : ''}
       <div class="form-actions" style="margin-top:12px">
-        <button type="button" class="btn btn-secondary btn-sm" data-act="switch-user">${svg('users', 15)}Switch person (${esc(me.name)})</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-act="logout">Log out</button>
       </div>
     </section>
   </div>`;
@@ -974,29 +1044,74 @@ function route() {
 const main = document.getElementById('main');
 let lastKey = '';
 
+function signInRequiredView(routeName) {
+  const copy = {
+    'my-groups': {
+      title: 'Your week',
+      lead: 'Sign in to see the groups you joined, RSVP for this week, and open group chat.'
+    },
+    people: {
+      title: 'People',
+      lead: 'Sign in to see members in your groups, newcomers nearby, and people who share your interests.'
+    },
+    calendar: {
+      title: 'Calendar',
+      lead: 'Sign in to view your upcoming sessions and subscribe with your private webcal link.'
+    },
+    profile: {
+      title: 'Your profile',
+      lead: 'Sign in to set your neighbourhood, interests, and availability for personalised suggestions.'
+    },
+    'start-group': {
+      title: 'Start a group',
+      lead: 'Sign in to host a small weekly meetup in your neighbourhood.'
+    }
+  }[routeName] || {
+    title: 'Sign in to continue',
+    lead: 'Log in or create an account with Auth0 to join meetups and connect with others.'
+  };
+
+  return `<section class="panel auth-gate">
+    <h1 tabindex="-1">${esc(copy.title)}</h1>
+    <p class="muted">${esc(copy.lead)}</p>
+    <div class="auth-actions">
+      <button type="button" class="btn btn-primary" data-act="signup">Sign up</button>
+      <button type="button" class="btn btn-secondary" data-act="login">Log in</button>
+      <a class="btn btn-secondary" href="#discover">Back to Discover</a>
+    </div>
+  </section>`;
+}
+
 function renderTopUtils() {
   const el = document.getElementById('top-utils');
-  if (!el || !state.me) return;
-  const unread = (state.notifications || []).filter(n => !n.read).length;
-  el.innerHTML = `
-    <button type="button" class="notif-btn" data-act="notifications" aria-label="Notifications${unread ? `, ${unread} unread` : ''}">
-      ${svg('bell', 18)}${unread ? `<span class="notif-badge">${unread}</span>` : ''}
-    </button>
-    <button type="button" class="account-pill" data-act="switch-user" aria-label="Active profile: ${esc(state.me.name)}">
-      ${avatar(state.me.id)}<span>${esc(state.me.name)}</span>
-    </button>`;
+  if (!el) return;
+  if (state.authenticated && state.me) {
+    const unread = (state.notifications || []).filter(n => !n.read).length;
+    el.innerHTML = `
+      <button type="button" class="notif-btn" data-act="notifications" aria-label="Notifications${unread ? `, ${unread} unread` : ''}">
+        ${svg('bell', 18)}${unread ? `<span class="notif-badge">${unread}</span>` : ''}
+      </button>
+      <a href="#profile" class="account-pill" aria-label="Your profile: ${esc(state.me.name)}">
+        ${avatar(state.me.id)}<span>${esc(state.me.name)}</span>
+      </a>
+      <button type="button" class="btn btn-secondary btn-sm" data-act="logout">Log out</button>`;
+  } else {
+    el.innerHTML = `
+      <button type="button" class="btn btn-secondary btn-sm" data-act="login">Log in</button>
+      <button type="button" class="btn btn-primary btn-sm" data-act="signup">Sign up</button>`;
+  }
 }
 
 function render() {
-  if (!state.me) return;
+  const authState = getAuthState();
   const r = route();
-  const key = r.name + (r.g ? r.g.id : '');
+  const key = r.name + (r.g ? r.g.id : '') + (state.authenticated ? ':in' : ':out');
   const changed = key !== lastKey;
   if (changed) { ui.leave = false; ui.plan = false; ui.editHostNotes = false; ui.deleteConfirm = false; ui.kickConfirm = null; }
 
   const active = document.activeElement;
   const focusKey = !changed && active && active.dataset ? active.dataset.key : null;
-  const n = joinedGroups().length;
+  const n = state.authenticated ? joinedGroups().length : 0;
   const navTab = r.name === 'group' || r.name === 'edit-group' ? 'discover' : r.name;
 
   document.getElementById('nav').innerHTML = NAV.map(([id, icon, long, short]) =>
@@ -1004,18 +1119,30 @@ function render() {
   ).join('');
   renderTopUtils();
 
-  main.innerHTML = r.name === 'group' ? groupView(r.g)
-    : r.name === 'edit-group' ? editGroupView(r.g)
-    : r.name === 'my-groups' ? myGroupsView()
-    : r.name === 'people' ? peopleView()
-    : r.name === 'calendar' ? calendarView()
-    : r.name === 'profile' ? profileView()
-    : r.name === 'start-group' ? startView()
-    : discoverView();
+  const resetBtn = document.querySelector('[data-act="reset"]');
+  if (resetBtn) resetBtn.hidden = !state.allowDemoReset;
+
+  const authBanner = authState.error
+    ? `<div class="auth-banner" role="alert"><span><strong>Auth0 notice:</strong> ${esc(authState.error)}</span><button type="button" class="btn btn-secondary btn-sm" data-act="dismiss-auth-error">Dismiss</button></div>`
+    : '';
+
+  const needsAuth = ['my-groups', 'people', 'calendar', 'profile', 'start-group', 'edit-group'].includes(r.name);
+  const viewHtml = needsAuth && (!state.authenticated || !state.me)
+    ? signInRequiredView(r.name)
+    : r.name === 'group' ? groupView(r.g)
+      : r.name === 'edit-group' ? editGroupView(r.g)
+      : r.name === 'my-groups' ? myGroupsView()
+      : r.name === 'people' ? peopleView()
+      : r.name === 'calendar' ? calendarView()
+      : r.name === 'profile' ? profileView()
+      : r.name === 'start-group' ? startView()
+      : discoverView();
+
+  main.innerHTML = authBanner + viewHtml;
 
   document.title = r.name === 'group' ? `${r.g.name} · Common` : 'Common';
-  if (r.name === 'start-group' && changed) updatePreview();
-  if (r.name === 'edit-group' && changed) updateEditPreview();
+  if (r.name === 'start-group' && state.authenticated && changed) updatePreview();
+  if (r.name === 'edit-group' && state.authenticated && changed) updateEditPreview();
 
   const chatList = document.getElementById('chat-list');
   if (chatList) chatList.scrollTop = chatList.scrollHeight;
@@ -1035,7 +1162,7 @@ function render() {
   }
   lastKey = key;
 
-  const youCoords = [state.me.homeLat || AREAS.Bergheim[0], state.me.homeLng || AREAS.Bergheim[1]];
+  const youCoords = [state.me?.homeLat || AREAS.Bergheim[0], state.me?.homeLng || AREAS.Bergheim[1]];
   if (r.name === 'discover' && ui.view === 'map') {
     const list = filtered();
     initDiscoverMap(list, {
@@ -1048,7 +1175,7 @@ function render() {
     });
   } else if (r.name === 'group' && r.g) {
     initMiniMap(r.g, youCoords);
-  } else if (r.name === 'start-group' && changed) {
+  } else if (r.name === 'start-group' && state.authenticated && changed) {
     const src = ui.spinoffFrom ? byId(ui.spinoffFrom) : null;
     ui.startLat = src?.lat || null;
     ui.startLng = src?.lng || null;
@@ -1068,7 +1195,7 @@ function render() {
         if (city && cityEl) cityEl.value = city;
       }
     });
-  } else if (r.name === 'edit-group' && changed) {
+  } else if (r.name === 'edit-group' && state.authenticated && changed) {
     ui.editLat = r.g.lat;
     ui.editLng = r.g.lng;
     initLocationPicker('e-loc-map', {
@@ -1084,7 +1211,7 @@ function render() {
         updateEditPreview();
       }
     });
-  } else if (r.name === 'profile' && changed) {
+  } else if (r.name === 'profile' && state.authenticated && changed) {
     ui.profileLat = youCoords[0];
     ui.profileLng = youCoords[1];
     initLocationPicker('p-loc-map', {
@@ -1149,11 +1276,12 @@ function openActivitySheet() {
 function openProfileSheet(uid) {
   const p = person(uid);
   if (!p) return;
-  const isMe = uid === state.me.id;
-  const friended = isFriend(uid);
+  const signedIn = Boolean(state.authenticated && state.me);
+  const isMe = signedIn && uid === state.me.id;
+  const friended = signedIn && isFriend(uid);
   const mutualCount = p.mutualFriendCount || 0;
   const metCount = p.metCount || 0;
-  const mutualLine = !isMe && (mutualCount > 0 || metCount > 0)
+  const mutualLine = signedIn && !isMe && (mutualCount > 0 || metCount > 0)
     ? `<p class="note">${metCount > 0 ? `Met ${metCount}× at meetups` : ''}${metCount > 0 && mutualCount > 0 ? ' · ' : ''}${mutualCount > 0 ? `${mutualCount} mutual familiar ${mutualCount === 1 ? 'face' : 'faces'}` : ''}</p>`
     : '';
 
@@ -1163,12 +1291,20 @@ function openProfileSheet(uid) {
     ${p.intro ? `<p>${esc(p.intro)}</p>` : ''}
     ${mutualLine}
     <div class="tags">${p.languages.map(l => `<span class="tag">${svg('globe', 13)}${esc(l)}</span>`).join('')}${p.interests.map(i => `<span class="tag">${esc(i)}</span>`).join('')}</div>
-    ${isMe ? `<a class="btn btn-secondary" href="#profile" data-act="close-sheet">Edit your profile</a>` : `<button type="button" class="btn ${friended ? 'btn-going' : 'btn-primary'}" data-act="toggle-friend" data-uid="${uid}">${svg('heart', 16)}${friended ? 'Familiar face (Friends)' : 'Add as familiar face'}</button>`}
+    ${isMe
+      ? `<a class="btn btn-secondary" href="#profile" data-act="close-sheet">Edit your profile</a>`
+      : signedIn
+        ? `<button type="button" class="btn ${friended ? 'btn-going' : 'btn-primary'}" data-act="toggle-friend" data-uid="${uid}">${svg('heart', 16)}${friended ? 'Familiar face (Friends)' : 'Add as familiar face'}</button>`
+        : `<button type="button" class="btn btn-primary" data-act="login">Log in to add as familiar face</button>`}
   </div>`;
   if (!sheet.open) sheet.showModal();
 }
 
 async function openNotificationsSheet() {
+  if (!state.authenticated) {
+    await login({ returnTo: location.hash || '#discover' });
+    return;
+  }
   document.getElementById('sheet-title').textContent = 'Notifications';
   const items = state.notifications || [];
   document.getElementById('sheet-body').innerHTML = items.length
@@ -1190,30 +1326,6 @@ async function openNotificationsSheet() {
   } catch {}
 }
 
-function openSwitchUserSheet() {
-  document.getElementById('sheet-title').textContent = 'Switch persona or create account';
-  const allPeople = Object.values(state.people || {});
-  document.getElementById('sheet-body').innerHTML = `<div class="profile-modal">
-    <p class="muted">Switch between profiles to test multi-user chat, arrival check-ins, waitlists, and friends-only groups.</p>
-    <ul class="members">${allPeople.map(p => `
-      <li class="member">
-        <button type="button" class="member-btn" data-act="select-user" data-uid="${p.id}">
-          ${avatar(p.id)}<span class="member-text"><strong>${esc(p.name)}${p.id === state.me.id ? ' (active)' : ''}</strong><span>${esc(p.area)}, ${esc(p.city || 'Heidelberg')}</span></span>
-        </button>
-      </li>`).join('')}
-    </ul>
-    <form id="new-user-form" style="padding-top:12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:10px">
-      <strong style="font-size:15px">Create a brand-new newcomer account</strong>
-      <div class="row2">
-        <input type="text" name="name" maxlength="40" placeholder="Your name" required>
-        <input type="text" name="city" maxlength="60" value="${esc(state.me?.city || 'Heidelberg')}" placeholder="City">
-      </div>
-      <button type="submit" class="btn btn-primary btn-sm">Create &amp; start onboarding</button>
-    </form>
-  </div>`;
-  sheet.showModal();
-}
-
 /* Events */
 document.addEventListener('click', async e => {
   const t = e.target.closest('[data-act]');
@@ -1224,6 +1336,22 @@ document.addEventListener('click', async e => {
   try {
     switch (act) {
       case 'skip': e.preventDefault(); main.focus(); break;
+      case 'login':
+        sheet.close();
+        await login({ signup: false, returnTo: location.hash || '#discover' });
+        break;
+      case 'signup':
+        sheet.close();
+        await login({ signup: true, returnTo: location.hash || '#discover' });
+        break;
+      case 'logout':
+        disconnectEvents();
+        logout();
+        break;
+      case 'dismiss-auth-error':
+        clearAuthError();
+        render();
+        break;
       case 'cat': ui.cat = t.dataset.val; ui.pin = null; render(); break;
       case 'more': openActivitySheet(); break;
       case 'cat-sheet': ui.cat = t.dataset.val; ui.pin = null; sheet.close(); render(); break;
@@ -1237,25 +1365,27 @@ document.addEventListener('click', async e => {
       case 'open-chat': ui.toChat = true; break;
       case 'profile': openProfileSheet(t.dataset.uid); break;
       case 'notifications': await openNotificationsSheet(); break;
-      case 'switch-user': openSwitchUserSheet(); break;
-
-      case 'select-user': {
-        const uid = t.dataset.uid;
-        setUserId(uid);
-        sheet.close();
-        await loadState();
-        toast(`Switched to ${state.me.name}.`);
-        break;
-      }
 
       case 'copy-cal': {
         const { fullHttp } = personalCalUrls();
+        if (!fullHttp) break;
         await navigator.clipboard?.writeText(fullHttp).catch(() => {});
         toast('Calendar feed URL copied.');
         break;
       }
 
+      case 'rotate-cal': {
+        mergeState(await api('/api/me/calendar-token/rotate', { method: 'POST' }));
+        render();
+        toast('Calendar feed link reset. Re-subscribe with the new URL.');
+        break;
+      }
+
       case 'spinoff': {
+        if (!state.authenticated) {
+          await login({ returnTo: '#start-group' });
+          break;
+        }
         ui.spinoffFrom = t.dataset.id;
         location.hash = 'start-group';
         break;
@@ -1497,6 +1627,11 @@ document.addEventListener('click', async e => {
       }
 
       case 'wish': {
+        if (!state.authenticated) {
+          sheet.close();
+          await login({ returnTo: location.hash || '#discover' });
+          break;
+        }
         const cat = t.dataset.cat;
         const area = t.dataset.area;
         mergeState(await api('/api/wishlist', { method: 'POST', body: JSON.stringify({ cat, area }) }));
@@ -1508,7 +1643,6 @@ document.addEventListener('click', async e => {
       }
 
       case 'reset':
-        setUserId('me');
         mergeState(await api('/api/reset', { method: 'POST' }));
         Object.assign(ui, { cat: 'all', lang: 'any', dist: 'any', sort: 'suggested', friendsOnly: false, newHereOnly: false, view: 'list', pin: null, leave: false, plan: false, editHostNotes: false });
         lastKey = '';
@@ -1585,19 +1719,6 @@ document.addEventListener('submit', async e => {
       ui.editHostNotes = false;
       render();
       toast('Group tips & icebreaker updated.');
-    } else if (f.id === 'new-user-form') {
-      const fd = new FormData(f);
-      const res = await api('/api/users', {
-        method: 'POST',
-        body: JSON.stringify({ name: fd.get('name'), city: fd.get('city') || 'Heidelberg' })
-      });
-      setUserId(res.userId);
-      sheet.close();
-      mergeState(res.state);
-      connectEvents();
-      ui.onboarding = 1;
-      renderOnboarding();
-      render();
     } else if (f.id === 'start-form') {
       for (const id of ['s-name', 's-place']) {
         const el = document.getElementById(id);
@@ -1636,7 +1757,6 @@ document.addEventListener('submit', async e => {
           homeLat: ui.profileLat,
           homeLng: ui.profileLng,
           intro: fd.get('intro'),
-          verified: fd.get('verified') === 'on',
           interests: fd.getAll('interests'),
           languages: fd.getAll('languages'),
           availability: fd.getAll('availability').map(Number)
@@ -1651,4 +1771,10 @@ document.addEventListener('submit', async e => {
 });
 
 window.addEventListener('hashchange', render);
-loadState().catch(err => toast(err.message));
+
+async function boot() {
+  await initAuth();
+  await loadState();
+}
+
+boot().catch(err => toast(err.message));

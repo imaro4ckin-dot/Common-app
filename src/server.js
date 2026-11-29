@@ -3,7 +3,24 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AREAS, CATS, LANGS, LANG_LEVELS, ymd } from './data.js';
-import { createDb, createNotification, getFullState, getUser, seedDatabase } from './db.js';
+import {
+  AuthError,
+  createAuthVerifier,
+  createSseTicketStore,
+  extractBearerToken,
+  getAuthConfig
+} from './auth.js';
+import {
+  createDb,
+  createNotification,
+  getFullState,
+  getPublicState,
+  getUser,
+  getUserByCalendarToken,
+  provisionUserFromAuth0,
+  rotateCalendarToken,
+  seedDatabase
+} from './db.js';
 import { generateIcs, generateUserCalendarIcs } from './ics.js';
 import {
   getMondayTs,
@@ -15,6 +32,7 @@ import {
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const PUBLIC_DIR = resolve(__dirname, '../public');
 const DEFAULT_DB_PATH = resolve(__dirname, '../data/common.db');
+const ENV_PATH = resolve(__dirname, '../.env');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -25,8 +43,15 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
-function json(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+class HttpError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function json(res, status, data, extraHeaders = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders });
   res.end(JSON.stringify(data));
 }
 
@@ -35,19 +60,16 @@ async function readBody(req) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 1024 * 1024) throw new Error('Payload too large');
+    if (total > 1024 * 1024) throw new HttpError('Payload too large', 413);
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8');
-  return raw ? JSON.parse(raw) : {};
-}
-
-function parseUserId(req, url) {
-  const q = url?.searchParams?.get('user');
-  if (typeof q === 'string' && /^[a-z0-9_-]{1,32}$/i.test(q)) return q;
-  const h = req.headers['x-user-id'];
-  if (typeof h === 'string' && /^[a-z0-9_-]{1,32}$/i.test(h)) return h;
-  return 'me';
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError('Invalid JSON body', 400);
+  }
 }
 
 function parseGroupRow(g) {
@@ -64,7 +86,39 @@ function parseGroupRow(g) {
 
 export function createApp(db, opts = {}) {
   const getNow = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  const env = opts.env || process.env;
+  const authConfig = opts.authConfig || getAuthConfig(env);
+  const verifier = typeof opts.verifyAccessToken === 'function'
+    ? { config: authConfig, verifyAccessToken: opts.verifyAccessToken }
+    : createAuthVerifier({ config: authConfig, fetchImpl: opts.fetchImpl, now: getNow });
+  const sseTickets = createSseTicketStore({ now: getNow });
+  const allowDemoReset = typeof opts.allowDemoReset === 'boolean'
+    ? opts.allowDemoReset
+    : String(env.ALLOW_DEMO_RESET || '').toLowerCase() === 'true';
   const sseClients = new Set();
+
+  function attachMeta(payload) {
+    return {
+      ...payload,
+      allowDemoReset,
+      auth: { configured: authConfig.configured }
+    };
+  }
+
+  async function requireAuth(req) {
+    const token = extractBearerToken(req);
+    if (!token) {
+      throw new AuthError('Authentication required', 401, 'missing_token');
+    }
+    const claims = await verifier.verifyAccessToken(token);
+    const { user } = provisionUserFromAuth0(db, claims);
+    return { user, claims };
+  }
+
+  async function optionalAuth(req) {
+    if (!req.headers?.authorization) return null;
+    return requireAuth(req);
+  }
 
   function broadcast(payload) {
     const msg = `data: ${JSON.stringify(payload)}\n\n`;
@@ -81,7 +135,6 @@ export function createApp(db, opts = {}) {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const path = url.pathname;
     const method = req.method || 'GET';
-    const currentUserId = parseUserId(req, url);
     const nowTs = getNow();
 
     try {
@@ -89,13 +142,33 @@ export function createApp(db, opts = {}) {
         return json(res, 200, { ok: true });
       }
 
+      if (path === '/api/auth/config' && method === 'GET') {
+        return json(res, 200, {
+          configured: authConfig.configured,
+          domain: authConfig.domain,
+          clientId: authConfig.clientId,
+          audience: authConfig.audience
+        });
+      }
+
+      if (path === '/api/events/ticket' && method === 'POST') {
+        const { user } = await requireAuth(req);
+        const ticket = sseTickets.issue(user.id);
+        return json(res, 200, { ticket });
+      }
+
       if (path === '/api/events' && method === 'GET') {
+        const ticket = url.searchParams.get('ticket');
+        const userId = sseTickets.consume(ticket);
+        if (!userId) {
+          return json(res, 401, { error: 'Valid SSE ticket required' });
+        }
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
           Connection: 'keep-alive'
         });
-        res.write(`data: ${JSON.stringify({ type: 'connected', userId: currentUserId })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: 'connected', userId })}\n\n`);
         sseClients.add(res);
         const keepAlive = setInterval(() => {
           try { res.write(': keepalive\n\n'); } catch { clearInterval(keepAlive); }
@@ -109,38 +182,16 @@ export function createApp(db, opts = {}) {
       }
 
       if (path === '/api/state' && method === 'GET') {
-        return json(res, 200, getFullState(db, currentUserId, nowTs));
-      }
-
-      if (path === '/api/users' && method === 'POST') {
-        const body = await readBody(req);
-        const name = String(body.name || '').trim().slice(0, 40);
-        if (!name) return json(res, 400, { error: 'Name is required' });
-
-        const id = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-        const since = String(body.since || '').trim().slice(0, 60) || 'Just arrived';
-        const city = String(body.city || '').trim().slice(0, 60) || 'Heidelberg';
-        const area = String(body.area || '').trim().slice(0, 60) || 'Bergheim';
-        const [dLat, dLng] = AREAS[area] || AREAS.Bergheim;
-        const homeLat = Number.isFinite(Number(body.homeLat)) ? Number(body.homeLat) : dLat;
-        const homeLng = Number.isFinite(Number(body.homeLng)) ? Number(body.homeLng) : dLng;
-        const languages = Array.isArray(body.languages) && body.languages.length
-          ? body.languages.filter(l => LANGS.includes(l))
-          : ['English'];
-
-        db.prepare(`
-          INSERT INTO users (id, name, since, new_here, verified, city, area, home_lat, home_lng, languages, interests, availability, intro)
-          VALUES (?, ?, ?, 1, 0, ?, ?, ?, ?, ?, '[]', '[]', ?)
-        `).run(id, name, since, city, area, homeLat, homeLng, JSON.stringify(languages), String(body.intro || '').trim().slice(0, 200));
-
-        broadcast({ type: 'state_changed' });
-        return json(res, 201, { userId: id, state: getFullState(db, id, nowTs) });
+        const auth = await optionalAuth(req);
+        if (!auth) {
+          return json(res, 200, attachMeta(getPublicState(db, nowTs)));
+        }
+        return json(res, 200, attachMeta(getFullState(db, auth.user.id, nowTs)));
       }
 
       if (path === '/api/me' && method === 'PATCH') {
+        const { user: existing } = await requireAuth(req);
         const body = await readBody(req);
-        const existing = getUser(db, currentUserId);
-        if (!existing) return json(res, 404, { error: 'User not found' });
 
         const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 40) : existing.name;
         const since = typeof body.since === 'string' && body.since.trim() ? body.since.trim().slice(0, 60) : existing.since;
@@ -164,46 +215,53 @@ export function createApp(db, opts = {}) {
         const availability = Array.isArray(body.availability)
           ? body.availability.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6)
           : existing.availability;
-        const verified = typeof body.verified === 'boolean' ? (body.verified ? 1 : 0) : (existing.verified ? 1 : 0);
         const newHere = typeof body.newHere === 'boolean' ? (body.newHere ? 1 : 0) : (existing.newHere ? 1 : 0);
 
         db.prepare(`
           UPDATE users
-          SET name = ?, since = ?, intro = ?, city = ?, area = ?, home_lat = ?, home_lng = ?, languages = ?, interests = ?, availability = ?, verified = ?, new_here = ?
+          SET name = ?, since = ?, intro = ?, city = ?, area = ?, home_lat = ?, home_lng = ?, languages = ?, interests = ?, availability = ?, new_here = ?
           WHERE id = ?
         `).run(
           name, since, intro, city, area, homeLat, homeLng,
           JSON.stringify(languages), JSON.stringify(interests), JSON.stringify(availability),
-          verified, newHere, existing.id
+          newHere, existing.id
         );
 
         broadcast({ type: 'state_changed' });
-        return json(res, 200, getFullState(db, existing.id, nowTs));
+        return json(res, 200, attachMeta(getFullState(db, existing.id, nowTs)));
+      }
+
+      if (path === '/api/me/calendar-token/rotate' && method === 'POST') {
+        const { user } = await requireAuth(req);
+        rotateCalendarToken(db, user.id);
+        return json(res, 200, attachMeta(getFullState(db, user.id, nowTs)));
       }
 
       if (path === '/api/notifications/read' && method === 'POST') {
-        db.prepare('UPDATE notifications SET read = 1 WHERE user_id = ?').run(currentUserId);
-        return json(res, 200, getFullState(db, currentUserId, nowTs));
+        const { user } = await requireAuth(req);
+        db.prepare('UPDATE notifications SET read = 1 WHERE user_id = ?').run(user.id);
+        return json(res, 200, attachMeta(getFullState(db, user.id, nowTs)));
       }
 
-      // Personal calendar subscription feed (.ics)
-      const userCalMatch = path.match(/^\/api\/users\/([a-z0-9_-]+)\/calendar\.ics$/i);
-      if ((userCalMatch || path === '/api/calendar.ics') && method === 'GET') {
-        const uid = userCalMatch ? userCalMatch[1] : currentUserId;
-        const user = getUser(db, uid);
-        if (!user) return json(res, 404, { error: 'User not found' });
+      // Personal calendar subscription feed (.ics) authenticated by per-user calendar token
+      const tokenCalMatch = path.match(/^\/api\/calendar\/([a-z0-9_-]{16,128})\.ics$/i);
+      if (tokenCalMatch && method === 'GET') {
+        const user = getUserByCalendarToken(db, tokenCalMatch[1]);
+        if (!user) return json(res, 404, { error: 'Calendar feed not found' });
 
-        const full = getFullState(db, uid, nowTs);
-        const joined = full.groups.filter(g => g.members.includes(uid));
+        const full = getFullState(db, user.id, nowTs);
+        const joined = full.groups.filter(g => g.members.includes(user.id));
         const ics = generateUserCalendarIcs(user, joined, { nowTs });
         res.writeHead(200, {
           'Content-Type': 'text/calendar; charset=utf-8',
-          'Content-Disposition': `attachment; filename="common-${uid}-schedule.ics"`
+          'Content-Disposition': 'attachment; filename="common-schedule.ics"'
         });
         return res.end(ics);
       }
 
       if (path === '/api/groups' && method === 'POST') {
+        const { user: me } = await requireAuth(req);
+        const currentUserId = me.id;
         const body = await readBody(req);
         const name = String(body.name || '').trim().slice(0, 60);
         const place = String(body.place || '').trim().slice(0, 60);
@@ -215,7 +273,6 @@ export function createApp(db, opts = {}) {
           return json(res, 400, { error: 'Please provide valid group name, category, date, time, and place.' });
         }
 
-        const me = getUser(db, currentUserId);
         const area = String(body.area || '').trim().slice(0, 60) || me?.area || 'Altstadt';
         const city = String(body.city || '').trim().slice(0, 60) || me?.city || 'Heidelberg';
         const [aLat, aLng] = AREAS[area] || [me?.homeLat || 49.4093, me?.homeLng || 8.7100];
@@ -271,10 +328,12 @@ export function createApp(db, opts = {}) {
         }
 
         broadcast({ type: 'state_changed', groupId: id });
-        return json(res, 201, { id, state: getFullState(db, currentUserId, nowTs) });
+        return json(res, 201, { id, state: attachMeta(getFullState(db, currentUserId, nowTs)) });
       }
 
       if (path === '/api/wishlist' && method === 'POST') {
+        const { user } = await requireAuth(req);
+        const currentUserId = user.id;
         const body = await readBody(req);
         const cat = String(body.cat || '').trim();
         const area = String(body.area || '').trim() || 'any';
@@ -287,12 +346,14 @@ export function createApp(db, opts = {}) {
           db.prepare('INSERT INTO wishlist (user_id, cat, area, created_at) VALUES (?, ?, ?, ?)').run(currentUserId, cat, area, nowTs);
         }
         broadcast({ type: 'state_changed' });
-        return json(res, 200, getFullState(db, currentUserId, nowTs));
+        return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
       }
 
       // Host/Co-host group details patch
       const groupPatchMatch = path.match(/^\/api\/groups\/([a-z0-9_-]+)$/i);
       if (groupPatchMatch && method === 'PATCH') {
+        const { user } = await requireAuth(req);
+        const currentUserId = user.id;
         const groupId = groupPatchMatch[1];
         const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
         if (!group) return json(res, 404, { error: 'Group not found' });
@@ -348,10 +409,10 @@ export function createApp(db, opts = {}) {
                lang, langLevel, cost, size, friendsOnly, lat, lng,
                icebreaker, tips, spot, coHost, groupId);
         broadcast({ type: 'state_changed', groupId });
-        return json(res, 200, getFullState(db, currentUserId, nowTs));
+        return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
       }
 
-      const groupMatch = path.match(/^\/api\/groups\/([a-z0-9_-]+)\/(join|leave|rsvp|messages|calendar\.ics|arrive|welcome-buddy|waitlist|rate|pause|transfer)$/i);
+      const groupMatch = path.match(/^\/api\/groups\/([a-z0-9_-]+)\/(join|leave|rsvp|messages|calendar\.ics|arrive|welcome-buddy|waitlist|rate|pause|transfer|kick|delete)$/i);
       if (groupMatch) {
         const [, groupId, action] = groupMatch;
         const groupRow = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
@@ -360,11 +421,36 @@ export function createApp(db, opts = {}) {
         const sessDate = ymd(nextSessionDate(group, nowTs, false));
 
         if (action === 'calendar.ics' && method === 'GET') {
-          const skippedRows = db.prepare(`
-            SELECT session_date FROM session_attendance
-            WHERE group_id = ? AND user_id = ? AND rsvp = 'skip'
-          `).all(groupId, currentUserId);
-          const ics = generateIcs(group, {
+          let calUser = null;
+          const tokenParam = url.searchParams.get('token');
+          if (tokenParam) {
+            calUser = getUserByCalendarToken(db, tokenParam);
+          } else {
+            const auth = await optionalAuth(req);
+            calUser = auth?.user || null;
+          }
+
+          const isMember = calUser
+            ? Boolean(db.prepare('SELECT 1 FROM memberships WHERE group_id = ? AND user_id = ?').get(groupId, calUser.id))
+            : false;
+
+          if (group.friendsOnly) {
+            const isFriendOfHost = calUser
+              ? Boolean(db.prepare('SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?').get(calUser.id, group.host))
+              : false;
+            if (!calUser || (!isMember && group.host !== calUser.id && group.coHost !== calUser.id && !isFriendOfHost)) {
+              return json(res, 403, { error: 'This calendar invite is for group members only' });
+            }
+          }
+
+          const skippedRows = calUser && isMember
+            ? db.prepare(`
+                SELECT session_date FROM session_attendance
+                WHERE group_id = ? AND user_id = ? AND rsvp = 'skip'
+              `).all(groupId, calUser.id)
+            : [];
+          const icsGroup = isMember ? group : { ...group, spot: '' };
+          const ics = generateIcs(icsGroup, {
             nowTs,
             skippedDates: skippedRows.map(r => r.session_date)
           });
@@ -375,15 +461,22 @@ export function createApp(db, opts = {}) {
           return res.end(ics);
         }
 
+        const { user: authUser } = await requireAuth(req);
+        const currentUserId = authUser.id;
+
         if (action === 'join' && method === 'POST') {
           const members = db.prepare('SELECT user_id FROM memberships WHERE group_id = ?').all(groupId).map(r => r.user_id);
-          if (members.includes(currentUserId)) return json(res, 200, getFullState(db, currentUserId, nowTs));
+          if (members.includes(currentUserId)) return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
+          if (group.friendsOnly && group.host !== currentUserId && group.coHost !== currentUserId) {
+            const isFriendOfHost = db.prepare('SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?').get(currentUserId, group.host);
+            if (!isFriendOfHost) return json(res, 403, { error: 'This group is friends-only' });
+          }
           if (members.length >= group.size) return json(res, 409, { error: 'This group is full' });
 
           db.prepare('INSERT INTO memberships (group_id, user_id, rsvp, joined_at) VALUES (?, ?, NULL, ?)').run(groupId, currentUserId, nowTs);
           db.prepare('DELETE FROM waitlist WHERE group_id = ? AND user_id = ?').run(groupId, currentUserId);
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, { ...getFullState(db, currentUserId, nowTs), showIntro: true });
+          return json(res, 200, { ...attachMeta(getFullState(db, currentUserId, nowTs)), showIntro: true });
         }
 
         if (action === 'leave' && method === 'POST') {
@@ -418,7 +511,7 @@ export function createApp(db, opts = {}) {
           }
 
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, getFullState(db, currentUserId, nowTs));
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'rsvp' && method === 'POST') {
@@ -447,7 +540,7 @@ export function createApp(db, opts = {}) {
           }
 
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, { ...getFullState(db, currentUserId, nowTs), milestone });
+          return json(res, 200, { ...attachMeta(getFullState(db, currentUserId, nowTs)), milestone });
         }
 
         if (action === 'arrive' && method === 'POST') {
@@ -482,7 +575,7 @@ export function createApp(db, opts = {}) {
           }
 
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, getFullState(db, currentUserId, nowTs));
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'welcome-buddy' && method === 'POST') {
@@ -502,7 +595,7 @@ export function createApp(db, opts = {}) {
           `).run(groupId, currentUserId, sessDate, nextBuddy);
 
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, getFullState(db, currentUserId, nowTs));
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'messages' && method === 'POST') {
@@ -520,7 +613,7 @@ export function createApp(db, opts = {}) {
             );
             db.prepare('INSERT INTO plan_participants (message_id, user_id) VALUES (?, ?)').run(Number(info.lastInsertRowid), currentUserId);
             broadcast({ type: 'state_changed', groupId });
-            return json(res, 201, getFullState(db, currentUserId, nowTs));
+            return json(res, 201, attachMeta(getFullState(db, currentUserId, nowTs)));
           }
 
           const text = String(body.text || '').trim().slice(0, 400);
@@ -529,7 +622,7 @@ export function createApp(db, opts = {}) {
             groupId, currentUserId, text, nowTs
           );
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 201, getFullState(db, currentUserId, nowTs));
+          return json(res, 201, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'waitlist' && method === 'POST') {
@@ -540,12 +633,16 @@ export function createApp(db, opts = {}) {
           if (existing) {
             db.prepare('DELETE FROM waitlist WHERE group_id = ? AND user_id = ?').run(groupId, currentUserId);
           } else {
+            if (group.friendsOnly && group.host !== currentUserId && group.coHost !== currentUserId) {
+              const isFriendOfHost = db.prepare('SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?').get(currentUserId, group.host);
+              if (!isFriendOfHost) return json(res, 403, { error: 'This group is friends-only' });
+            }
             const memberCount = db.prepare('SELECT COUNT(*) AS c FROM memberships WHERE group_id = ?').get(groupId).c;
             if (memberCount < group.size) return json(res, 400, { error: 'Group is not full — you can join directly' });
             db.prepare('INSERT INTO waitlist (group_id, user_id, joined_at) VALUES (?, ?, ?)').run(groupId, currentUserId, nowTs);
           }
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, getFullState(db, currentUserId, nowTs));
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'rate' && method === 'POST') {
@@ -569,7 +666,7 @@ export function createApp(db, opts = {}) {
           `).run(groupId, currentUserId, weekTs, body.rating);
 
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, getFullState(db, currentUserId, nowTs));
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'pause' && method === 'POST') {
@@ -585,7 +682,7 @@ export function createApp(db, opts = {}) {
             db.prepare('UPDATE groups SET paused_until = ? WHERE id = ?').run(ymd(twoWeeks), groupId);
           }
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, getFullState(db, currentUserId, nowTs));
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'transfer' && method === 'POST') {
@@ -604,7 +701,7 @@ export function createApp(db, opts = {}) {
             groupId, null, `${targetUser.name} is now hosting the group.`, nowTs
           );
           broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, getFullState(db, currentUserId, nowTs));
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'kick' && method === 'POST') {
@@ -623,20 +720,24 @@ export function createApp(db, opts = {}) {
           `).run(targetId, groupId);
           const kicked = db.prepare('SELECT name FROM users WHERE id = ?').get(targetId);
           db.prepare('INSERT INTO messages (group_id, user_id, sys, text, created_at) VALUES (?, ?, 1, ?, ?)').run(
-            groupId, null, `${kicked?.name || 'A member'} left the group.`, Date.now()
+            groupId, null, `${kicked?.name || 'A member'} left the group.`, nowTs
           );
-          return json(res, 200, getFullState(db, currentUserId));
+          broadcast({ type: 'state_changed', groupId });
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
 
         if (action === 'delete' && method === 'POST') {
           if (group.host !== currentUserId) return json(res, 403, { error: 'Only the host can delete the group' });
           db.prepare('DELETE FROM groups WHERE id = ?').run(groupId);
-          return json(res, 200, getFullState(db, currentUserId));
+          broadcast({ type: 'state_changed', groupId });
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
         }
       }
 
       const planMatch = path.match(/^\/api\/groups\/([a-z0-9_-]+)\/plans\/(\d+)\/toggle$/i);
       if (planMatch && method === 'POST') {
+        const { user } = await requireAuth(req);
+        const currentUserId = user.id;
         const [, groupId, msgIdStr] = planMatch;
         const msgId = Number(msgIdStr);
         const msg = db.prepare('SELECT * FROM messages WHERE id = ? AND group_id = ? AND plan_what IS NOT NULL').get(msgId, groupId);
@@ -652,11 +753,13 @@ export function createApp(db, opts = {}) {
           db.prepare('INSERT INTO plan_participants (message_id, user_id) VALUES (?, ?)').run(msgId, currentUserId);
         }
         broadcast({ type: 'state_changed', groupId });
-        return json(res, 200, getFullState(db, currentUserId, nowTs));
+        return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
       }
 
       const friendMatch = path.match(/^\/api\/friends\/([a-z0-9_-]+)\/toggle$/i);
       if (friendMatch && method === 'POST') {
+        const { user: me } = await requireAuth(req);
+        const currentUserId = me.id;
         const targetId = friendMatch[1];
         if (targetId === currentUserId) return json(res, 400, { error: 'Cannot friend yourself' });
         const target = getUser(db, targetId);
@@ -667,7 +770,6 @@ export function createApp(db, opts = {}) {
           db.prepare('DELETE FROM friendships WHERE user_id = ? AND friend_id = ?').run(currentUserId, targetId);
         } else {
           db.prepare('INSERT INTO friendships (user_id, friend_id, created_at) VALUES (?, ?, ?)').run(currentUserId, targetId, nowTs);
-          const me = getUser(db, currentUserId);
           createNotification(db, {
             userId: targetId,
             type: 'friend_added',
@@ -677,13 +779,18 @@ export function createApp(db, opts = {}) {
           });
         }
         broadcast({ type: 'state_changed' });
-        return json(res, 200, getFullState(db, currentUserId, nowTs));
+        return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
       }
 
       if (path === '/api/reset' && method === 'POST') {
+        if (!allowDemoReset) {
+          return json(res, 403, { error: 'Demo reset is disabled' });
+        }
+        const { claims } = await requireAuth(req);
         seedDatabase(db);
+        const { user } = provisionUserFromAuth0(db, claims);
         broadcast({ type: 'state_changed' });
-        return json(res, 200, getFullState(db, 'me', nowTs));
+        return json(res, 200, attachMeta(getFullState(db, user.id, nowTs)));
       }
 
       // Static files
@@ -708,6 +815,13 @@ export function createApp(db, opts = {}) {
 
       return json(res, 404, { error: 'Not found' });
     } catch (err) {
+      if (err instanceof AuthError) {
+        const hdrs = err.status === 401 ? { 'WWW-Authenticate': 'Bearer realm="common-app"' } : {};
+        return json(res, err.status, { error: err.message, code: err.code }, hdrs);
+      }
+      if (err instanceof HttpError) {
+        return json(res, err.status, { error: err.message });
+      }
       return json(res, 500, { error: err.message || 'Internal server error' });
     }
   }
@@ -724,10 +838,25 @@ export function createApp(db, opts = {}) {
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  if (typeof process.loadEnvFile === 'function') {
+    try {
+      process.loadEnvFile(ENV_PATH);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        console.warn(`Warning: could not load .env: ${err.message}`);
+      }
+    }
+  }
+  const authConfig = getAuthConfig(process.env);
   const port = Number(process.env.PORT) || 3456;
   const db = createDb(process.env.COMMON_DB_PATH || DEFAULT_DB_PATH);
-  const server = createServer(createApp(db));
+  const server = createServer(createApp(db, { authConfig }));
   server.listen(port, '127.0.0.1', () => {
     console.log(`Common running at http://127.0.0.1:${port}`);
+    if (authConfig.configured) {
+      console.log(`Auth0 configured for tenant ${authConfig.domain}`);
+    } else {
+      console.log('Auth0 not configured yet — set AUTH0_DOMAIN and AUTH0_CLIENT_ID in .env');
+    }
   });
 }
