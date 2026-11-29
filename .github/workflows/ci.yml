@@ -24,18 +24,36 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
-      - name: Check syntax, ES module graph, assets & config hygiene
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check syntax, ES module graph, SQL migrations & config hygiene
         run: npm run check
 
   test:
-    name: Unit, API & security tests (Node ${{ matrix.node-version }})
+    name: Unit, API & security tests (Node ${{ matrix.node-version }} + Postgres 17)
     needs: check
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         node-version: ['22', '24']
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: common
+          POSTGRES_PASSWORD: common_ci_password
+          POSTGRES_DB: common_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -43,10 +61,17 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+          cache: 'npm'
 
-      - name: Run tests with coverage & JUnit report
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests with coverage & JUnit report against PostgreSQL 17
+        env:
+          TEST_DATABASE_URL: postgres://common:common_ci_password@127.0.0.1:5432/common_test
         run: >
           node --test
+          --test-concurrency=1
           --experimental-test-coverage
           --test-coverage-lines=90
           --test-coverage-branches=75
@@ -69,9 +94,23 @@ jobs:
           retention-days: 14
 
   smoke:
-    name: Live HTTP server smoke test
+    name: Live HTTP & PostgreSQL smoke test
     needs: check
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: common
+          POSTGRES_PASSWORD: common_ci_password
+          POSTGRES_DB: common_smoke
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -79,6 +118,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
-      - name: Run live HTTP & SQLite WAL smoke suite
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run live HTTP & PostgreSQL smoke suite
+        env:
+          DATABASE_URL: postgres://common:common_ci_password@127.0.0.1:5432/common_smoke
         run: npm run smoke

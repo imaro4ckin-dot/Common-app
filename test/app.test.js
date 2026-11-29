@@ -1,14 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 
 import { AuthError, createAuthVerifier } from '../src/auth.js';
-import { createDb } from '../src/db.js';
+import { initDb } from '../src/db.js';
 import { createApp } from '../src/server.js';
 import { generateIcs, generateUserCalendarIcs } from '../src/ics.js';
 import {
@@ -17,79 +12,13 @@ import {
   nextSessionDate,
   ymd
 } from '../public/schedule.js';
-
-function createMockReq({ method = 'GET', url = '/', headers = {}, body = null }) {
-  const req = new EventEmitter();
-  req.method = method;
-  req.url = url;
-  req.headers = { host: 'localhost', ...headers };
-
-  req[Symbol.asyncIterator] = async function* () {
-    if (body !== null && body !== undefined) {
-      const str = typeof body === 'string' ? body : JSON.stringify(body);
-      yield Buffer.from(str, 'utf8');
-    }
-  };
-  return req;
-}
-
-function linkSeededUsersToAuth0(db) {
-  const rows = db.prepare('SELECT id, name, verified FROM users').all();
-  const upd = db.prepare('UPDATE users SET auth0_sub = ? WHERE id = ?');
-  const tokens = {};
-  for (const r of rows) {
-    const sub = `auth0|seed-${r.id}`;
-    upd.run(sub, r.id);
-    tokens[`tok-${r.id}`] = {
-      sub,
-      name: r.name,
-      email: `${r.id}@example.com`,
-      emailVerified: Boolean(r.verified)
-    };
-  }
-  return tokens;
-}
-
-function createTestVerifier(tokenMap) {
-  return async function verifyAccessToken(token) {
-    const claims = tokenMap[token];
-    if (!claims) throw new AuthError('Invalid or expired access token', 401, 'invalid_token');
-    return claims;
-  };
-}
-
-function invokeApp(app, { method = 'GET', url = '/', headers = {}, body = null, token = null } = {}) {
-  return new Promise((resolve, reject) => {
-    const reqHeaders = {
-      'content-type': 'application/json',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...headers
-    };
-    const req = createMockReq({ method, url, headers: reqHeaders, body });
-    const chunks = [];
-    let statusCode = 200;
-    let resHeaders = {};
-    const res = {
-      writeHead(code, hdrs = {}) {
-        statusCode = code;
-        resHeaders = { ...resHeaders, ...hdrs };
-      },
-      write(chunk) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8'));
-      },
-      end(chunk) {
-        if (chunk) this.write(chunk);
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        if ((resHeaders['Content-Type'] || '').includes('application/json')) {
-          try { json = JSON.parse(text); } catch {}
-        }
-        resolve({ status: statusCode, headers: resHeaders, text, data: json });
-      }
-    };
-    Promise.resolve(app(req, res)).catch(reject);
-  });
-}
+import {
+  createMockReq,
+  createTestDb,
+  createTestVerifier,
+  invokeApp,
+  linkSeededUsers
+} from './helpers.js';
 
 test('schedule helpers: weekly rating window opens for 6h after session ends', () => {
   const g = { date: '2026-11-24', time: '18:30', duration: 60, weekly: true, pausedUntil: null };
@@ -112,32 +41,26 @@ test('schedule helpers: nextSessionDate skips paused dates when requested', () =
   assert.equal(ymd(nextSessionDate(g, now, true)), '2026-12-08');
 });
 
-test('database migration backfills legacy common.db schemas safely', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'common-mig-'));
-  const dbPath = join(dir, 'legacy.db');
+test('PostgreSQL initDb is idempotent and backfills missing calendar and invite tokens', async () => {
+  const db = await createTestDb({ seed: false });
   try {
-    const legacy = new DatabaseSync(dbPath);
-    legacy.exec(`
-      CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, since TEXT NOT NULL, new_here INTEGER NOT NULL DEFAULT 1, verified INTEGER NOT NULL DEFAULT 0, area TEXT NOT NULL DEFAULT 'Bergheim', languages TEXT NOT NULL DEFAULT '["English"]', interests TEXT NOT NULL DEFAULT '[]', availability TEXT NOT NULL DEFAULT '[]', intro TEXT NOT NULL DEFAULT '');
-      CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT NOT NULL, cat TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL, duration INTEGER NOT NULL, weekly INTEGER NOT NULL DEFAULT 1, desc TEXT NOT NULL DEFAULT '', place TEXT NOT NULL, area TEXT NOT NULL, spot TEXT NOT NULL DEFAULT '', lang TEXT NOT NULL DEFAULT '["English"]', cost INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 6, host TEXT NOT NULL, friends_only INTEGER NOT NULL DEFAULT 0, lat REAL NOT NULL, lng REAL NOT NULL, created_at INTEGER NOT NULL);
-      CREATE TABLE memberships (group_id TEXT NOT NULL, user_id TEXT NOT NULL, rsvp TEXT, joined_at INTEGER NOT NULL, PRIMARY KEY (group_id, user_id));
-      INSERT INTO users (id, name, since) VALUES ('me', 'Alex', '2 weeks ago');
-      INSERT INTO groups (id, name, cat, date, time, duration, place, area, host, lat, lng, created_at) VALUES ('g1', 'Test Run', 'running', '2026-12-01', '18:00', 45, 'Park', 'Bergheim', 'me', 49.4, 8.69, 1000);
-      INSERT INTO memberships (group_id, user_id, rsvp, joined_at) VALUES ('g1', 'me', 'going', 1000);
-    `);
-    legacy.close();
+    await db.query("INSERT INTO public.users (id, name, since) VALUES ('me', 'Alex', '2 weeks ago')");
+    await db.query(
+      `INSERT INTO public.groups (id, name, cat, date, time, duration, place, area, host, lat, lng, created_at)
+       VALUES ('g1', 'Test Run', 'running', '2026-12-01', '18:00', 45, 'Park', 'Bergheim', 'me', 49.4, 8.69, 1000)`
+    );
 
-    const migrated = createDb(dbPath);
-    const att = migrated.prepare("SELECT * FROM session_attendance WHERE group_id = 'g1' AND user_id = 'me'").get();
-    assert.ok(att);
-    assert.equal(att.rsvp, 'going');
+    // Re-running initDb must be idempotent and backfill NULL tokens
+    await initDb(db, { seed: false });
 
-    const userRow = migrated.prepare("SELECT auth0_sub, calendar_token FROM users WHERE id = 'me'").get();
+    const userRow = await db.one("SELECT auth0_sub, calendar_token FROM public.users WHERE id = 'me'");
     assert.equal(userRow.auth0_sub, null);
     assert.ok(typeof userRow.calendar_token === 'string' && userRow.calendar_token.length >= 16);
-    migrated.close();
+
+    const groupRow = await db.one("SELECT invite_token FROM public.groups WHERE id = 'g1'");
+    assert.ok(typeof groupRow.invite_token === 'string' && groupRow.invite_token.length >= 16);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    await db.close();
   }
 });
 
@@ -175,8 +98,8 @@ test('Auth0 verifier validates access tokens via /userinfo with caching and reje
 });
 
 test('Auth0 security: public state redacts private data, blocks X-User-Id spoofing, auto-provisions users, and blocks self-verification', async () => {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsersToAuth0(db);
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
   tokens['tok-newcomer'] = {
     sub: 'auth0|brand-new-user',
     name: 'Sam Munich',
@@ -266,13 +189,13 @@ test('Auth0 security: public state redacts private data, blocks X-User-Id spoofi
     assert.equal(resetRes.status, 403);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('API lifecycle: join, RSVP, arrival note, welcome buddy, chat, co-host, waitlist promotion & spin-off', async () => {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsersToAuth0(db);
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
   tokens['tok-sam'] = {
     sub: 'auth0|sam-munich',
     name: 'Sam',
@@ -393,14 +316,14 @@ test('API lifecycle: join, RSVP, arrival note, welcome buddy, chat, co-host, wai
     assert.ok(created.distKm < 2);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('post-meetup rating API works within 6h after weekly session ends', async () => {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsersToAuth0(db);
-  const runRow = db.prepare("SELECT * FROM groups WHERE id = 'run'").get();
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
+  const runRow = await db.one("SELECT * FROM public.groups WHERE id = 'run'");
   const sessEnd = new Date(`${runRow.date}T${runRow.time}:00`).getTime() + runRow.duration * 60000;
   let fakeNow = sessEnd + 2 * 3600000;
 
@@ -433,13 +356,13 @@ test('post-meetup rating API works within 6h after weekly session ends', async (
     assert.equal(lateRes.status, 400);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('ICS calendar feeds use per-user calendar tokens with RRULE, EXDATE, and token rotation', async () => {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsersToAuth0(db);
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
   const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens) });
   try {
     await invokeApp(app, { method: 'POST', url: '/api/groups/run/join', token: 'tok-me' });
@@ -489,13 +412,13 @@ test('ICS calendar feeds use per-user calendar tokens with RRULE, EXDATE, and to
     assert.match(combined, /X-WR-CALNAME:Common Meetups \(Alex\)/);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('SSE /api/events requires single-use ticket and broadcasts state_changed on chat message', async () => {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsersToAuth0(db);
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
   const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens) });
   try {
     // Missing ticket rejected with 401
@@ -543,13 +466,13 @@ test('SSE /api/events requires single-use ticket and broadcasts state_changed on
     req.emit('close');
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('host group management: edit full details, remove member, delete group, and enforce host-only 403s', async () => {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsersToAuth0(db);
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
   const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens) });
   try {
     // Host ('lena') edits full details of 'run'
@@ -602,13 +525,13 @@ test('host group management: edit full details, remove member, delete group, and
     assert.equal(delRes.data.groups.some(g => g.id === 'run'), false);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('global countries & safety: any country on profile/groups, blocking hides chat messages, and reports persist', async () => {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsersToAuth0(db);
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
   tokens['tok-tokyo'] = {
     sub: 'auth0|tokyo-user',
     name: 'Kenji',
@@ -649,7 +572,7 @@ test('global countries & safety: any country on profile/groups, blocking hides c
       body: { country: 'Japan', city: 'Tokyo', area: 'Shibuya', homeLat: 35.6595, homeLng: 139.7004 }
     });
 
-    // 2. User creates a group in Japan and edits its country to Portugal
+    // 2. User creates a group in Japan
     const grpRes = await invokeApp(app, {
       method: 'POST',
       url: '/api/groups',
@@ -699,7 +622,7 @@ test('global countries & safety: any country on profile/groups, blocking hides c
     assert.equal(unblockRes.data.blocked.includes('kofi'), false);
     assert.ok(unblockRes.data.groups.find(g => g.id === 'run').chat.some(m => m.from === 'kofi'));
 
-    // 4. Safety reports validate inputs and persist to SQLite
+    // 4. Safety reports validate inputs and persist to PostgreSQL
     const badSelfReport = await invokeApp(app, {
       method: 'POST',
       url: '/api/reports',
@@ -716,18 +639,18 @@ test('global countries & safety: any country on profile/groups, blocking hides c
     });
     assert.equal(repRes.status, 201);
     assert.equal(repRes.data.ok, true);
-    const savedRep = db.prepare('SELECT * FROM reports WHERE id = ?').get(repRes.data.id);
+    const savedRep = await db.one('SELECT * FROM public.reports WHERE id = $1', [repRes.data.id]);
     assert.equal(savedRep.target_type, 'group');
     assert.equal(savedRep.target_id, 'run');
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('currency, timezone, avatars, invite links, chat polish, DMs, and PWA assets', async () => {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsersToAuth0(db);
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
   tokens['tok-guest'] = {
     sub: 'auth0|invited-guest',
     name: 'Mina',
@@ -900,6 +823,6 @@ test('currency, timezone, avatars, invite links, chat polish, DMs, and PWA asset
     assert.match(iconRes.headers['Content-Type'], /image\/svg\+xml/);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });

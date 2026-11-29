@@ -32,15 +32,16 @@ import {
   normalizeDomain
 } from '../src/auth.js';
 import {
+  buildPoolConfig,
   computeDistanceKm,
   computeSuggestion,
-  createDb,
   generateCalendarToken,
   generateInviteToken,
   provisionUserFromAuth0,
   sanitizeAvatarUrl
 } from '../src/db.js';
 import { generateIcs, generateUserCalendarIcs } from '../src/ics.js';
+import { createTestDb } from './helpers.js';
 
 test('countries: ISO lookup, normalization, currencies, money formatting, and timezones', () => {
   assert.ok(COUNTRIES.length >= 190);
@@ -175,7 +176,7 @@ test('auth: domain normalization, config, bearer extraction, SSE ticket lifecycl
   verifier.clearCache();
 });
 
-test('db helpers: avatar sanitization, distance, suggestions, tokens, and Auth0 provisioning', () => {
+test('db helpers: avatar sanitization, distance, suggestions, tokens, and Auth0 provisioning', async () => {
   assert.equal(sanitizeAvatarUrl(''), '');
   assert.equal(sanitizeAvatarUrl('https://cdn.example.com/u/1.jpg'), 'https://cdn.example.com/u/1.jpg');
   assert.equal(sanitizeAvatarUrl('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD='), 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=');
@@ -187,6 +188,20 @@ test('db helpers: avatar sanitization, distance, suggestions, tokens, and Auth0 
 
   assert.ok(generateCalendarToken().length >= 24);
   assert.ok(generateInviteToken().length >= 16);
+
+  // Pool config SSL & Supavisor URL normalization
+  const supaCfg = buildPoolConfig('postgresql://postgres.ref:pw@aws-0-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require', {}, {});
+  assert.deepEqual(supaCfg.ssl, { rejectUnauthorized: false });
+  assert.equal(supaCfg.connectionString.includes('sslmode='), false);
+
+  const localCfg = buildPoolConfig('postgres://common:pw@localhost:5432/common', {}, {});
+  assert.equal(localCfg.ssl, false);
+
+  const strictCfg = buildPoolConfig('postgres://u:p@db.example.com:5432/app?sslmode=verify-full', {}, {});
+  assert.deepEqual(strictCfg.ssl, { rejectUnauthorized: true });
+
+  const disabledCfg = buildPoolConfig('postgresql://postgres.ref:pw@aws-0-eu-central-1.pooler.supabase.com:6543/postgres', {}, { PGSSLMODE: 'disable' });
+  assert.equal(disabledCfg.ssl, false);
 
   // Distance between Heidelberg Bergheim and Tokyo is ~9,300 km
   const km = computeDistanceKm('Bergheim', 35.6762, 139.6503);
@@ -215,10 +230,10 @@ test('db helpers: avatar sanitization, distance, suggestions, tokens, and Auth0 
   assert.ok(sug.score >= 100);
   assert.equal(sug.matchedInterestCount, 1);
 
-  const db = createDb(':memory:');
+  const db = await createTestDb({ seed: false });
   try {
-    assert.throws(() => provisionUserFromAuth0(db, {}), /Missing Auth0 sub/);
-    const { user, created } = provisionUserFromAuth0(db, {
+    await assert.rejects(() => provisionUserFromAuth0(db, {}), /Missing Auth0 sub/);
+    const { user, created } = await provisionUserFromAuth0(db, {
       sub: 'auth0|email-only',
       email: 'alex.dev@example.com',
       emailVerified: false,
@@ -229,11 +244,11 @@ test('db helpers: avatar sanitization, distance, suggestions, tokens, and Auth0 
     assert.equal(user.avatarUrl, 'https://cdn.example.com/p.png');
 
     // Second login with verified email upgrades verified flag
-    const again = provisionUserFromAuth0(db, { sub: 'auth0|email-only', emailVerified: true });
+    const again = await provisionUserFromAuth0(db, { sub: 'auth0|email-only', emailVerified: true });
     assert.equal(again.created, false);
     assert.equal(again.user.verified, true);
   } finally {
-    db.close();
+    await db.close();
   }
 });
 

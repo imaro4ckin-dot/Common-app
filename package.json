@@ -16,13 +16,13 @@
     "meetups",
     "community",
     "nodejs",
-    "sqlite",
+    "postgresql",
+    "supabase",
     "vanilla-js",
     "auth0",
     "sse",
     "leaflet",
-    "ics",
-    "zero-dependencies"
+    "ics"
   ],
   "scripts": {
     "start": "node src/server.js",
@@ -34,5 +34,11 @@
   },
   "engines": {
     "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1"
   }
 }

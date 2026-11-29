@@ -100,11 +100,24 @@ for (const file of files) {
   }
 }
 
-// 4. Validate package.json (valid JSON + zero runtime npm dependencies)
+// 4. Validate package.json (valid JSON, pinned dependency versions, lockfile present)
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-const runtimeDeps = Object.keys(pkg.dependencies || {});
-if (runtimeDeps.length > 0) {
-  throw new Error(`Expected zero runtime dependencies in package.json, found: ${runtimeDeps.join(', ')}`);
+for (const section of ['dependencies', 'devDependencies']) {
+  for (const [dep, ver] of Object.entries(pkg[section] || {})) {
+    if (/^[~^><*]/.test(String(ver))) {
+      throw new Error(`Unpinned version "${ver}" for "${dep}" in package.json (${section}); pin exact versions.`);
+    }
+  }
+}
+if (!existsSync(join(ROOT, 'package-lock.json'))) {
+  throw new Error('Missing package-lock.json; commit lockfile for reproducible builds.');
+}
+
+// 4b. Verify Supabase migration files exist
+const migrationsDir = join(ROOT, 'supabase', 'migrations');
+const migrationFiles = collectFiles(migrationsDir, new Set(['.sql']));
+if (migrationFiles.length === 0) {
+  throw new Error('Expected at least one SQL migration in supabase/migrations/');
 }
 
 // 5. Validate public/index.html local asset references & public/manifest.webmanifest

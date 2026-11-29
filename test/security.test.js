@@ -1,80 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 
-import { AuthError } from '../src/auth.js';
-import { createDb } from '../src/db.js';
 import { createApp } from '../src/server.js';
+import { createTestDb, createTestVerifier, invokeApp, linkSeededUsers } from './helpers.js';
 
-function linkSeededUsers(db) {
-  const rows = db.prepare('SELECT id, name, verified FROM users').all();
-  const upd = db.prepare('UPDATE users SET auth0_sub = ? WHERE id = ?');
-  const tokens = {};
-  for (const r of rows) {
-    const sub = `auth0|sec-${r.id}`;
-    upd.run(sub, r.id);
-    tokens[`tok-${r.id}`] = {
-      sub,
-      name: r.name,
-      email: `${r.id}@example.com`,
-      emailVerified: Boolean(r.verified)
-    };
-  }
-  return tokens;
-}
-
-function invokeApp(app, { method = 'GET', url = '/', headers = {}, body = null, token = null } = {}) {
-  return new Promise((resolve, reject) => {
-    const req = new EventEmitter();
-    req.method = method;
-    req.url = url;
-    req.headers = {
-      host: 'localhost',
-      'content-type': 'application/json',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...headers
-    };
-    req[Symbol.asyncIterator] = async function* () {
-      if (body !== null && body !== undefined) {
-        yield Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8');
-      }
-    };
-    const chunks = [];
-    let statusCode = 200;
-    let resHeaders = {};
-    const res = {
-      writeHead(code, hdrs = {}) { statusCode = code; resHeaders = { ...resHeaders, ...hdrs }; },
-      write(chunk) { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')); },
-      end(chunk) {
-        if (chunk) this.write(chunk);
-        const text = Buffer.concat(chunks).toString('utf8');
-        let data = null;
-        if ((resHeaders['Content-Type'] || '').includes('application/json')) {
-          try { data = JSON.parse(text); } catch {}
-        }
-        resolve({ status: statusCode, headers: resHeaders, text, data });
-      }
-    };
-    Promise.resolve(app(req, res)).catch(reject);
-  });
-}
-
-function makeApp() {
-  const db = createDb(':memory:');
-  const tokens = linkSeededUsers(db);
+async function makeApp() {
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db, 'sec');
   const app = createApp(db, {
     allowDemoReset: false,
-    verifyAccessToken: async tok => {
-      if (!tokens[tok]) throw new AuthError('Invalid token', 401, 'invalid_token');
-      return tokens[tok];
-    }
+    verifyAccessToken: createTestVerifier(tokens)
   });
   return { db, app };
 }
 
-test('security: path traversal, malformed JSON, payload size limit, unknown API, and disabled demo reset', async () => {
-  const { db, app } = makeApp();
+test('security: health endpoints, path traversal, malformed JSON, payload size limit, unknown API, and disabled demo reset', async () => {
+  const { db, app } = await makeApp();
   try {
+    // Health endpoints verify live PostgreSQL connectivity
+    const hz = await invokeApp(app, { url: '/healthz' });
+    assert.equal(hz.status, 200);
+    assert.equal(hz.data.ok, true);
+    assert.equal(hz.data.db, 'postgres');
+
+    const apiHealth = await invokeApp(app, { url: '/api/health' });
+    assert.equal(apiHealth.status, 200);
+    assert.equal(apiHealth.data.ok, true);
+
     // Path traversal attempts never read files outside public/
     for (const badPath of ['/../package.json', '/%2e%2e/package.json', '/../../etc/passwd', '/../.env']) {
       const r = await invokeApp(app, { url: badPath });
@@ -110,12 +62,12 @@ test('security: path traversal, malformed JSON, payload size limit, unknown API,
     assert.equal(resetRes.status, 403);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('security: Open Graph /g/:id escapes HTML in group names and descriptions', async () => {
-  const { db, app } = makeApp();
+  const { db, app } = await makeApp();
   try {
     const createRes = await invokeApp(app, {
       method: 'POST',
@@ -137,12 +89,12 @@ test('security: Open Graph /g/:id escapes HTML in group names and descriptions',
     assert.match(ogRes.text, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('security: authorization boundaries for non-members, non-hosts, self-actions, and bi-directional blocks', async () => {
-  const { db, app } = makeApp();
+  const { db, app } = await makeApp();
   try {
     // Non-member ('marta') blocked from member-only actions on 'run'
     for (const req of [
@@ -183,12 +135,12 @@ test('security: authorization boundaries for non-members, non-hosts, self-action
     assert.equal((await invokeApp(app, { method: 'POST', url: '/api/dms/me', token: 'tok-kofi', body: { text: 'blocked back' } })).status, 403);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
 
 test('security: cross-user privacy and calendar feed access control', async () => {
-  const { db, app } = makeApp();
+  const { db, app } = await makeApp();
   try {
     const meState = await invokeApp(app, { url: '/api/state', token: 'tok-me' });
     // Other users never leak calendarToken or private homeLat/homeLng
@@ -213,6 +165,6 @@ test('security: cross-user privacy and calendar feed access control', async () =
     assert.equal(privCal.status, 403);
   } finally {
     app.closeSse();
-    db.close();
+    await db.close();
   }
 });
