@@ -23,6 +23,21 @@ async function loadLeaflet() {
 
 const maps = new Map();
 
+function safeRemoveMap(instance) {
+  if (!instance?.map) return;
+  try {
+    instance.map.stop?.();
+    instance.map.remove?.();
+  } catch {
+    // Ignore teardown errors if DOM node or internal panes are already detached.
+  }
+}
+
+export function cleanupAllMaps() {
+  for (const instance of maps.values()) safeRemoveMap(instance);
+  maps.clear();
+}
+
 function renderFallback(el, text) {
   el.innerHTML = `<div class="map-fallback"><span>${text}</span></div>`;
 }
@@ -30,15 +45,14 @@ function renderFallback(el, text) {
 async function getOrCreateMap(containerId, opts = {}) {
   const L = await loadLeaflet();
   const el = document.getElementById(containerId);
-  if (!el) return null;
+  if (!el || !el.isConnected || (opts.el && el !== opts.el)) return null;
   if (!L) {
     renderFallback(el, opts.fallbackText || 'Map tiles unavailable offline');
     return null;
   }
 
   if (maps.has(containerId)) {
-    const existing = maps.get(containerId);
-    existing.map.remove();
+    safeRemoveMap(maps.get(containerId));
     maps.delete(containerId);
   }
 
@@ -50,7 +64,8 @@ async function getOrCreateMap(containerId, opts = {}) {
     touchZoom: !opts.mini,
     doubleClickZoom: !opts.mini,
     boxZoom: !opts.mini,
-    keyboard: !opts.mini
+    keyboard: !opts.mini,
+    ...(opts.mini ? { zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false } : {})
   });
 
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -100,6 +115,7 @@ function youIcon(L) {
 
 function observeReady(el, fn) {
   const ro = new ResizeObserver(entries => {
+    if (!el.isConnected) { ro.disconnect(); return; }
     const rect = entries[0].contentRect;
     if (rect.width > 0 && rect.height > 0) {
       ro.disconnect();
@@ -108,7 +124,7 @@ function observeReady(el, fn) {
   });
   ro.observe(el);
   const rect = el.getBoundingClientRect();
-  if (rect.width > 0 && rect.height > 0) {
+  if (el.isConnected && rect.width > 0 && rect.height > 0) {
     ro.disconnect();
     fn();
   }
@@ -120,9 +136,10 @@ export function initDiscoverMap(list, opts = {}) {
   if (!el) return;
 
   observeReady(el, async () => {
-    const instance = await getOrCreateMap('leaflet-map', { fallbackText: 'Interactive map unavailable offline — select a group from the list.' });
+    const instance = await getOrCreateMap('leaflet-map', { el, fallbackText: 'Interactive map unavailable offline — select a group from the list.' });
     if (!instance) return;
     const { map, L } = instance;
+    if (!map.getContainer()?.isConnected || !map._mapPane) return;
     instance.markers.forEach(m => m.remove());
     instance.markers = [];
 
@@ -149,12 +166,13 @@ export function initDiscoverMap(list, opts = {}) {
       instance.markers.push(marker);
     });
 
+    if (!map.getContainer()?.isConnected || !map._mapPane) return;
     map.invalidateSize();
     if (list.length > 0) {
       const allCoords = [[uLat, uLng], ...list.map(g => [g.lat, g.lng])];
-      map.fitBounds(L.latLngBounds(allCoords), { padding: [32, 32], maxZoom: 15 });
+      map.fitBounds(L.latLngBounds(allCoords), { padding: [32, 32], maxZoom: 15, animate: false });
     } else {
-      map.setView([uLat, uLng], 14);
+      map.setView([uLat, uLng], 14, { animate: false });
     }
   });
 }
@@ -165,9 +183,10 @@ export function initMiniMap(g, youCoords) {
   if (!el) return;
 
   observeReady(el, async () => {
-    const instance = await getOrCreateMap(containerId, { mini: true, fallbackText: `${g.place} · ${g.area}` });
+    const instance = await getOrCreateMap(containerId, { el, mini: true, fallbackText: `${g.place} · ${g.area}` });
     if (!instance) return;
     const { map, L } = instance;
+    if (!map.getContainer()?.isConnected || !map._mapPane) return;
     instance.markers.forEach(m => m.remove());
     instance.markers = [];
 
@@ -177,15 +196,16 @@ export function initMiniMap(g, youCoords) {
     const pinMarker = L.marker([g.lat, g.lng], { icon: categoryIcon(L, g.cat, true) }).addTo(map);
     instance.markers.push(pinMarker);
 
+    if (!map.getContainer()?.isConnected || !map._mapPane) return;
     const bounds = L.latLngBounds([[uLat, uLng], [g.lat, g.lng]]);
     map.invalidateSize();
-    map.fitBounds(bounds, { padding: [28, 28], maxZoom: 16 });
+    map.fitBounds(bounds, { padding: [28, 28], maxZoom: 16, animate: false });
   });
 }
 
 export function cleanupMap(containerId) {
   if (maps.has(containerId)) {
-    maps.get(containerId).map.remove();
+    safeRemoveMap(maps.get(containerId));
     maps.delete(containerId);
   }
 }
@@ -280,15 +300,14 @@ export async function reverseGeocode(lat, lng) {
  * opts: { lat, lng, cityHint, searchInputId, searchBtnId, resultsListId, countrySelectId, cityInputId, areaInputId, autoSyncOnMount, onLocation(lat, lng, name, city, country, meta) }
  */
 export function initLocationPicker(containerId, opts = {}) {
-  const existing = maps.get(containerId);
-  if (existing) { existing.map.remove(); maps.delete(containerId); }
+  cleanupMap(containerId);
 
   const el = document.getElementById(containerId);
   if (!el) return;
 
   observeReady(el, async () => {
     const L = await loadLeaflet();
-    if (!el.isConnected) return;
+    if (!el.isConnected || el !== document.getElementById(containerId)) return;
     if (!L) {
       renderFallback(el, 'Location map unavailable offline');
       return;

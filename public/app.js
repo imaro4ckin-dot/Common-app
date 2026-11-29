@@ -1,5 +1,5 @@
 import { svg } from './icons.js';
-import { AREAS, initDiscoverMap, initMiniMap, initLocationPicker, isDefaultHeidelbergCoords } from './map.js';
+import { AREAS, cleanupAllMaps, initDiscoverMap, initMiniMap, initLocationPicker, isDefaultHeidelbergCoords } from './map.js';
 import { getAuthState, initAuth } from './auth.js';
 import { api, connectEvents, disconnectEvents } from './api.js';
 import {
@@ -177,6 +177,7 @@ function render() {
         : r.name === 'start-group' ? startView()
         : discoverView();
 
+  cleanupAllMaps();
   main.innerHTML = authBanner + viewHtml;
 
   document.title = r.name === 'group' ? `${r.g.name} · Common` : 'Common';
