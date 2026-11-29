@@ -6,6 +6,7 @@ import { AuthError, createAuthVerifier } from '../src/auth.js';
 import { initDb } from '../src/db.js';
 import { createApp } from '../src/server.js';
 import { generateIcs, generateUserCalendarIcs } from '../src/ics.js';
+import { createAvatarStore } from '../src/storage.js';
 import {
   isInRatingWindow,
   lastSessionDate,
@@ -821,6 +822,64 @@ test('currency, timezone, avatars, invite links, chat polish, DMs, and PWA asset
     const iconRes = await invokeApp(app, { url: '/icon.svg' });
     assert.equal(iconRes.status, 200);
     assert.match(iconRes.headers['Content-Type'], /image\/svg\+xml/);
+  } finally {
+    app.closeSse();
+    await db.close();
+  }
+});
+
+test('avatars: uploads go to Supabase Storage, DB stores only the CDN URL, old objects are cleaned up, and failures fall back safely', async () => {
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
+  const calls = [];
+  let failUploads = false;
+  const avatarStore = createAvatarStore({
+    env: { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-key' },
+    fetchImpl: async (url, init) => {
+      calls.push({ url, method: init.method });
+      if (init.method === 'POST' && failUploads) return { ok: false, status: 503 };
+      return { ok: true, status: 200 };
+    }
+  });
+  const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens), avatarStore });
+  const dataUrl = `data:image/png;base64,${'A'.repeat(48)}`;
+  try {
+    const up = await invokeApp(app, { method: 'PATCH', url: '/api/me', token: 'tok-me', body: { avatarUrl: dataUrl } });
+    assert.equal(up.status, 200);
+    const cdnUrl = up.data.me.avatarUrl;
+    assert.ok(cdnUrl.startsWith('https://proj.supabase.co/storage/v1/object/public/avatars/me/'));
+    const stored = await db.one("SELECT avatar_url FROM public.users WHERE id = 'me'");
+    assert.equal(stored.avatar_url, cdnUrl);
+    assert.equal(stored.avatar_url.startsWith('data:'), false);
+    assert.equal(calls.filter(c => c.method === 'POST').length, 1);
+
+    // Re-saving the profile with the unchanged CDN URL neither uploads nor deletes anything
+    const resave = await invokeApp(app, { method: 'PATCH', url: '/api/me', token: 'tok-me', body: { avatarUrl: cdnUrl, intro: 'Hi' } });
+    assert.equal(resave.status, 200);
+    assert.equal(calls.length, 1);
+
+    // Replacing the photo uploads the new image and deletes the previous object
+    const replaced = await invokeApp(app, { method: 'PATCH', url: '/api/me', token: 'tok-me', body: { avatarUrl: dataUrl } });
+    assert.notEqual(replaced.data.me.avatarUrl, cdnUrl);
+    assert.deepEqual(calls.slice(1).map(c => c.method), ['POST', 'DELETE']);
+
+    // Removing the photo deletes the stored object
+    const cleared = await invokeApp(app, { method: 'PATCH', url: '/api/me', token: 'tok-me', body: { avatarUrl: '' } });
+    assert.equal(cleared.data.me.avatarUrl, '');
+    assert.equal(calls.at(-1).method, 'DELETE');
+
+    // Storage outage falls back to the validated data URL instead of failing the profile save
+    failUploads = true;
+    const fallback = await invokeApp(app, { method: 'PATCH', url: '/api/me', token: 'tok-me', body: { avatarUrl: dataUrl } });
+    assert.equal(fallback.status, 200);
+    assert.equal(fallback.data.me.avatarUrl, dataUrl);
+
+    // External https avatars are accepted as-is and never uploaded
+    failUploads = false;
+    const before = calls.length;
+    const external = await invokeApp(app, { method: 'PATCH', url: '/api/me', token: 'tok-me', body: { avatarUrl: 'https://cdn.example.com/me.png' } });
+    assert.equal(external.data.me.avatarUrl, 'https://cdn.example.com/me.png');
+    assert.equal(calls.length, before);
   } finally {
     app.closeSse();
     await db.close();

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
@@ -24,6 +26,16 @@ import {
   seedDatabase
 } from './db.js';
 import { generateIcs, generateUserCalendarIcs } from './ics.js';
+import { classifyRequest, createRateLimiter } from './ratelimit.js';
+import {
+  SECURITY_HEADERS,
+  buildCsp,
+  clientIp,
+  hashInlineScripts,
+  redactPath,
+  sha256Source
+} from './security.js';
+import { createAvatarStore } from './storage.js';
 import {
   currencyForCountry,
   normalizeCountryName,
@@ -129,6 +141,36 @@ export function createApp(db, opts = {}) {
     ? opts.allowDemoReset
     : String(env.ALLOW_DEMO_RESET || '').toLowerCase() === 'true';
   const sseClients = new Set();
+  const logger = typeof opts.logger === 'function' ? opts.logger : null;
+  const trustProxy = String(env.TRUST_PROXY || '').toLowerCase() === 'true';
+  const avatarStore = opts.avatarStore || createAvatarStore({ env });
+
+  const rateCfg = opts.rateLimit === false
+    ? null
+    : { windowMs: 60_000, read: 300, write: 90, heavy: 20, ...(opts.rateLimit || {}) };
+  const limiters = rateCfg
+    ? Object.fromEntries(['read', 'write', 'heavy'].map(kind => [
+      kind,
+      createRateLimiter({ windowMs: rateCfg.windowMs, max: rateCfg[kind], now: getNow })
+    ]))
+    : null;
+
+  let indexScriptHashes = [];
+  try {
+    indexScriptHashes = hashInlineScripts(readFileSync(join(PUBLIC_DIR, 'index.html'), 'utf8'));
+  } catch {
+    // Missing index.html is surfaced by the static handler instead.
+  }
+  const csp = buildCsp({ authDomain: authConfig.domain, scriptHashes: indexScriptHashes });
+
+  function emitLog(entry) {
+    if (!logger) return;
+    try {
+      logger({ ts: new Date().toISOString(), ...entry });
+    } catch {
+      // Logging must never break request handling.
+    }
+  }
 
   function attachMeta(payload) {
     return {
@@ -169,8 +211,65 @@ export function createApp(db, opts = {}) {
     const path = url.pathname;
     const method = req.method || 'GET';
     const nowTs = getNow();
+    const reqId = randomUUID();
+    const startedAt = performance.now();
+    const ip = clientIp(req, trustProxy);
+    const secureTransport = Boolean(req.socket?.encrypted) ||
+      (trustProxy && String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https');
+
+    // Security headers, request IDs and structured access logs for every response
+    let statusCode = 0;
+    const origWriteHead = res.writeHead.bind(res);
+    res.writeHead = (code, hdrs = {}) => {
+      statusCode = code;
+      const isHtml = String(hdrs['Content-Type'] || '').startsWith('text/html');
+      const defaults = {
+        ...SECURITY_HEADERS,
+        'X-Request-Id': reqId,
+        ...(secureTransport ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
+        ...(isHtml ? { 'Content-Security-Policy': csp } : {}),
+        ...(path.startsWith('/api/') ? { 'Cache-Control': 'no-store' } : {})
+      };
+      return origWriteHead(code, { ...defaults, ...hdrs });
+    };
+    if (typeof res.end === 'function') {
+      const origEnd = res.end;
+      let logged = false;
+      res.end = function end(...args) {
+        if (!logged) {
+          logged = true;
+          emitLog({
+            level: 'info',
+            id: reqId,
+            method,
+            path: redactPath(path),
+            status: statusCode,
+            ms: Math.round(performance.now() - startedAt),
+            ip
+          });
+        }
+        return origEnd.apply(this, args);
+      };
+    }
 
     try {
+      if (limiters) {
+        const kind = classifyRequest(method, path);
+        if (kind) {
+          for (const bucket of kind === 'heavy' ? ['heavy', 'write'] : [kind]) {
+            const verdict = limiters[bucket].hit(`${bucket}:${ip}`);
+            if (!verdict.allowed) {
+              return json(
+                res,
+                429,
+                { error: 'Too many requests. Please slow down and try again shortly.', code: 'rate_limited' },
+                { 'Retry-After': String(verdict.retryAfterSec) }
+              );
+            }
+          }
+        }
+      }
+
       if ((path === '/api/health' || path === '/healthz') && method === 'GET') {
         await db.one('SELECT 1 AS ok');
         return json(res, 200, { ok: true, db: 'postgres' });
@@ -260,6 +359,14 @@ export function createApp(db, opts = {}) {
           const clean = sanitizeAvatarUrl(body.avatarUrl);
           if (clean === null) return json(res, 400, { error: 'Avatar must be an https:// image URL or small PNG/JPEG/WebP upload' });
           avatarUrl = clean;
+          // Offload uploaded photos to Supabase Storage (CDN) instead of storing base64 in Postgres
+          if (avatarStore.enabled && clean.startsWith('data:')) {
+            try {
+              avatarUrl = await avatarStore.uploadDataUrl(existing.id, clean);
+            } catch (err) {
+              emitLog({ level: 'warn', id: reqId, msg: `Avatar storage upload failed: ${err.message}` });
+            }
+          }
         }
 
         await db.query(
@@ -274,6 +381,10 @@ export function createApp(db, opts = {}) {
             newHere, avatarUrl, existing.id
           ]
         );
+
+        if (existing.avatarUrl && existing.avatarUrl !== avatarUrl) {
+          await avatarStore.remove(existing.avatarUrl).catch(() => false);
+        }
 
         broadcast({ type: 'state_changed' });
         return json(res, 200, attachMeta(await getFullState(db, existing.id, nowTs)));
@@ -1241,6 +1352,7 @@ export function createApp(db, opts = {}) {
         const hashTarget = row
           ? `/#group-${encodeURIComponent(row.id)}${invite ? `?invite=${encodeURIComponent(invite)}` : ''}`
           : '/#discover';
+        const redirectScript = `location.replace(${JSON.stringify(hashTarget)});`;
         const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -1254,10 +1366,13 @@ export function createApp(db, opts = {}) {
 </head>
 <body>
   <p>Redirecting to <a href="${escHtml(hashTarget)}">${escHtml(title)}</a>…</p>
-  <script>location.replace(${JSON.stringify(hashTarget)});</script>
+  <script>${redirectScript}</script>
 </body>
 </html>`;
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': `default-src 'none'; script-src ${sha256Source(redirectScript)}; base-uri 'none'; frame-ancestors 'none'`
+        });
         return res.end(html);
       }
 
@@ -1290,7 +1405,20 @@ export function createApp(db, opts = {}) {
       if (err instanceof HttpError) {
         return json(res, err.status, { error: err.message });
       }
-      return json(res, 500, { error: err.message || 'Internal server error' });
+      // Never leak internal error details (SQL, stack traces) to clients
+      if (logger) {
+        emitLog({
+          level: 'error',
+          id: reqId,
+          method,
+          path: redactPath(path),
+          msg: err?.message || String(err),
+          stack: err?.stack
+        });
+      } else {
+        console.error(err);
+      }
+      return json(res, 500, { error: 'Internal server error', requestId: reqId });
     }
   }
 
@@ -1318,7 +1446,12 @@ if (isMain) {
   const authConfig = getAuthConfig(process.env);
   const port = Number(process.env.PORT) || 3456;
   const db = await createDb(process.env.DATABASE_URL);
-  const app = createApp(db, { authConfig });
+  const host = process.env.BIND_HOST || '127.0.0.1';
+  const logRequests = String(process.env.LOG_REQUESTS || 'true').toLowerCase() !== 'false';
+  const app = createApp(db, {
+    authConfig,
+    logger: logRequests ? entry => console.log(JSON.stringify(entry)) : null
+  });
   const server = createServer(app);
 
   async function shutdown() {
@@ -1330,8 +1463,8 @@ if (isMain) {
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
-  server.listen(port, '127.0.0.1', () => {
-    console.log(`Common running at http://127.0.0.1:${port} (PostgreSQL)`);
+  server.listen(port, host, () => {
+    console.log(`Common running at http://${host}:${port} (PostgreSQL)`);
     if (authConfig.configured) {
       console.log(`Auth0 configured for tenant ${authConfig.domain}`);
     } else {

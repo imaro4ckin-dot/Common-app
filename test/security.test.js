@@ -168,3 +168,135 @@ test('security: cross-user privacy and calendar feed access control', async () =
     await db.close();
   }
 });
+
+test('security: hardened response headers, per-request IDs, and a CSP that pins the inline theme script by hash', async () => {
+  const { db, app } = await makeApp();
+  try {
+    const home = await invokeApp(app, { url: '/' });
+    assert.equal(home.status, 200);
+    assert.equal(home.headers['X-Content-Type-Options'], 'nosniff');
+    assert.equal(home.headers['X-Frame-Options'], 'DENY');
+    assert.equal(home.headers['Referrer-Policy'], 'strict-origin-when-cross-origin');
+    assert.match(home.headers['X-Request-Id'], /^[0-9a-f-]{36}$/);
+    assert.match(home.headers['Content-Security-Policy'], /frame-ancestors 'none'/);
+    assert.match(home.headers['Content-Security-Policy'], /script-src 'self' 'sha256-/);
+    assert.equal(home.headers['Strict-Transport-Security'], undefined);
+
+    // API responses are never cached and carry the same hardening headers
+    const state = await invokeApp(app, { url: '/api/state' });
+    assert.equal(state.headers['Cache-Control'], 'no-store');
+    assert.equal(state.headers['X-Content-Type-Options'], 'nosniff');
+    assert.equal(state.headers['Content-Security-Policy'], undefined);
+
+    // Open Graph pages ship their own strict CSP with a per-response script hash
+    const og = await invokeApp(app, { url: '/g/tokyo-photo' });
+    assert.match(og.headers['Content-Security-Policy'], /^default-src 'none'; script-src 'sha256-/);
+
+    // HSTS is only sent over HTTPS (direct TLS socket or trusted proxy header), never over plain HTTP
+    const plain = await invokeApp(app, { url: '/healthz' });
+    assert.equal(plain.headers['Strict-Transport-Security'], undefined);
+  } finally {
+    app.closeSse();
+    await db.close();
+  }
+
+  const db2 = await createTestDb();
+  const app2 = createApp(db2, { env: { TRUST_PROXY: 'true' } });
+  try {
+    const res = await invokeApp(app2, { url: '/healthz', headers: { 'x-forwarded-proto': 'https' } });
+    assert.match(res.headers['Strict-Transport-Security'], /max-age=31536000/);
+  } finally {
+    app2.closeSse();
+    await db2.close();
+  }
+});
+
+test('security: rate limiting returns 429 with Retry-After per bucket and exempts health checks', async () => {
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db, 'rl');
+  const app = createApp(db, {
+    verifyAccessToken: createTestVerifier(tokens),
+    rateLimit: { read: 3, write: 2, heavy: 1 }
+  });
+  try {
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await invokeApp(app, { url: '/api/state' })).status, 200);
+    }
+    const limited = await invokeApp(app, { url: '/api/state' });
+    assert.equal(limited.status, 429);
+    assert.equal(limited.data.code, 'rate_limited');
+    assert.ok(Number(limited.headers['Retry-After']) >= 1);
+
+    // Health checks and static files are never throttled
+    for (let i = 0; i < 6; i++) {
+      assert.equal((await invokeApp(app, { url: '/healthz' })).status, 200);
+      assert.equal((await invokeApp(app, { url: '/manifest.webmanifest' })).status, 200);
+    }
+
+    // Heavy endpoints (create group / report) have their own stricter bucket
+    const first = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/reports',
+      token: 'tok-me',
+      body: { targetType: 'group', targetId: 'run', reason: 'Spam' }
+    });
+    assert.equal(first.status, 201);
+    const second = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/reports',
+      token: 'tok-me',
+      body: { targetType: 'group', targetId: 'run', reason: 'Spam' }
+    });
+    assert.equal(second.status, 429);
+  } finally {
+    app.closeSse();
+    await db.close();
+  }
+
+  // Rate limiting can be disabled explicitly
+  const db2 = await createTestDb();
+  const open = createApp(db2, { rateLimit: false });
+  try {
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await invokeApp(open, { url: '/api/state' })).status, 200);
+    }
+  } finally {
+    open.closeSse();
+    await db2.close();
+  }
+});
+
+test('security: structured logs redact calendar tokens and query strings, and 500s never leak internals', async () => {
+  const db = await createTestDb();
+  const entries = [];
+  const app = createApp(db, { logger: entry => entries.push(entry) });
+  try {
+    await invokeApp(app, { url: '/api/calendar/not-a-real-token-123456.ics?ticket=SECRET' });
+    const calLog = entries.find(e => e.path?.startsWith('/api/calendar/'));
+    assert.equal(calLog.path, '/api/calendar/:token.ics');
+    assert.equal(calLog.status, 404);
+    assert.equal(calLog.method, 'GET');
+    assert.ok(Number.isInteger(calLog.ms));
+    assert.ok(calLog.id);
+    assert.equal(JSON.stringify(entries).includes('SECRET'), false);
+    assert.equal(JSON.stringify(entries).includes('not-a-real-token'), false);
+  } finally {
+    app.closeSse();
+  }
+
+  const broken = { ...db, one: async () => { throw new Error('relation "secret_table" does not exist'); } };
+  const failing = createApp(broken, { logger: entry => entries.push(entry) });
+  try {
+    const res = await invokeApp(failing, { url: '/healthz' });
+    assert.equal(res.status, 500);
+    assert.equal(res.data.error, 'Internal server error');
+    assert.ok(res.data.requestId);
+    assert.equal(res.text.includes('secret_table'), false);
+    const errLog = entries.find(e => e.level === 'error');
+    assert.match(errLog.msg, /secret_table/);
+    assert.equal(errLog.id, res.data.requestId);
+  } finally {
+    failing.closeSse();
+    await db.close();
+  }
+});

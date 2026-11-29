@@ -18,3 +18,5 @@ node_modules/
 
 # Test reports
 test-results.xml
+test-results/
+playwright-report/

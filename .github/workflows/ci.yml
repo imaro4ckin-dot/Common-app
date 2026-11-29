@@ -127,3 +127,52 @@ jobs:
         env:
           DATABASE_URL: postgres://common:common_ci_password@127.0.0.1:5432/common_smoke
         run: npm run smoke
+
+  e2e:
+    name: Browser E2E (Playwright, Chromium desktop + mobile, Postgres 17)
+    needs: check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: common
+          POSTGRES_PASSWORD: common_ci_password
+          POSTGRES_DB: common_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests
+        env:
+          DATABASE_URL: postgres://common:common_ci_password@127.0.0.1:5432/common_e2e
+        run: npm run test:e2e
+
+      - name: Upload Playwright report & traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+          if-no-files-found: ignore

@@ -4,7 +4,7 @@ import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const ROOTS = ['src', 'public', 'test', 'scripts'];
+const ROOTS = ['src', 'public', 'test', 'scripts', 'e2e'];
 
 function collectFiles(dir, extFilter, out = []) {
   if (!existsSync(dir)) return out;

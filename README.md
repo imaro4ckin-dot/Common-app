@@ -58,6 +58,10 @@ flowchart LR
 - **Supabase PostgreSQL best practices**: Versioned SQL migration (`supabase/migrations/`), `BIGINT GENERATED ALWAYS AS IDENTITY` keys, `JSONB` arrays, `CHECK` constraints, complete foreign-key index coverage, partial unique indexes, and Row-Level Security (RLS) enabled on all 15 `public` tables with direct `anon`/`authenticated` grants revoked so every read and write goes through the Auth0-verified Node API.
 - **Supavisor pooler compatible**: Uses `pg.Pool` with unnamed parameterized queries (`$1..$N`), compatible with both Supabase Transaction Pooler (`:6543`) and Session Pooler (`:5432`).
 - **No client-trusted identity**: All protected routes require a verified Auth0 `Authorization: Bearer` token mapped to `users.auth0_sub`, verified against Auth0's `/userinfo` endpoint with a bounded SHA-256-keyed TTL cache.
+- **Production hardening**: Strict `Content-Security-Policy` (inline theme script pinned by SHA-256 hash, `frame-ancestors 'none'`, no `unsafe-inline` scripts), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS behind HTTPS, and `Cache-Control: no-store` on every API response.
+- **Rate limiting**: Per-IP buckets (`read` 300/min, `write` 90/min, `heavy` 20/min for creating groups and reports) returning `429` + `Retry-After`; health checks and static files are exempt. Set `TRUST_PROXY=true` behind a reverse proxy to key on `X-Forwarded-For`.
+- **Structured logging**: One JSON line per request (`id`, `method`, `path`, `status`, `ms`, `ip`) with personal calendar tokens and query strings redacted; `X-Request-Id` is returned to clients and 5xx responses never leak SQL or stack traces.
+- **Avatars on a CDN**: Uploaded photos go to a public Supabase Storage `avatars` bucket (server-side upload with the service-role key, no client storage policies) and only the URL is stored in Postgres. Without `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` it transparently falls back to small base64 data URLs.
 - **No tokens in URLs**: Live SSE streams use short-lived, single-use opaque tickets minted via `POST /api/events/ticket`.
 - **Private-by-default redaction**: Signed-out `GET /api/state` redacts `friends_only` groups, private chat, meeting spots, invite tokens, and attendance; non-members never receive member chat or private group details over the wire.
 - **Non-spoofable verification**: `PATCH /api/me` ignores client-supplied `verified` flags — the Verified badge is derived strictly from Auth0 `email_verified`.
@@ -105,7 +109,17 @@ AUTH0_CLIENT_ID=your-spa-client-id
 npm run check          # syntax, ES module graph, SQL migration & config hygiene
 npm run test:coverage  # unit, API & security tests with coverage thresholds
 npm run smoke          # live HTTP & PostgreSQL smoke test
+npm run test:e2e       # Playwright browser E2E (desktop + mobile Chromium)
 npm start              # starts at http://127.0.0.1:3456
+```
+
+> First-time E2E setup: `npx playwright install chromium`. The E2E server (`scripts/e2e-server.js`) runs against embedded PostgreSQL 17 with Auth0 intentionally unconfigured, so it covers the public signed-out experience without any credentials.
+
+### Optional: Supabase Storage for avatars
+Add your project URL and **service-role key** (a secret, never commit it) to `.env`; the `avatars` bucket is created by `supabase/migrations/20261129130000_avatars_storage_bucket.sql`:
+```env
+SUPABASE_URL=https://<project-ref>.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=<service-role-key>
 ```
 
 ### Alternative: Run locally with Docker Compose (local Postgres 17)
@@ -153,7 +167,11 @@ common-app/
 │   ├── helpers.js                   # Postgres test harness (TEST_DATABASE_URL or PGlite)
 │   ├── unit.test.js                 # Pure unit tests (countries, schedule, auth, db, ICS)
 │   ├── security.test.js             # Auth boundaries, XSS escaping, privacy & traversal tests
+│   ├── hardening.test.js            # Rate limiter, CSP/headers helpers & Supabase Storage avatar store
 │   └── app.test.js                  # End-to-end API, SSE, chat, DM & invite integration tests
+├── e2e/
+│   └── public.spec.js               # Playwright browser tests (discovery, map, theme, gates, headers)
+├── playwright.config.js             # Desktop + mobile Chromium projects, auto-starts the E2E server
 ├── Dockerfile
 ├── docker-compose.yml
 ├── .env.example
@@ -175,6 +193,11 @@ common-app/
 | `AUTH0_AUDIENCE` | — | Optional Auth0 API identifier |
 | `ALLOW_DEMO_RESET` | `false` | Set to `true` in local development to enable `POST /api/reset` |
 | `PORT` | `3456` | HTTP server port |
+| `BIND_HOST` | `127.0.0.1` | Interface to bind (the Dockerfile sets `0.0.0.0`) |
+| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` / `X-Forwarded-Proto` behind a reverse proxy |
+| `LOG_REQUESTS` | `true` | Structured JSON access logs (`false` to silence) |
+| `SUPABASE_URL` | — | Optional. Enables Supabase Storage avatar uploads |
+| `SUPABASE_SERVICE_ROLE_KEY` | — | Optional **secret** used server-side only for avatar uploads |
 
 ---
 
