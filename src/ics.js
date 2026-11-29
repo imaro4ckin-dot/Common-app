@@ -22,12 +22,20 @@ function buildGroupEventLines(group, opts = {}) {
   const skippedDates = new Set(opts.skippedDates || group.skippedDates || []);
   const start = nextSessionDate(group, nowTs, false);
   const end = new Date(start.getTime() + group.duration * 60000);
+  const tz = group.timezone || 'Europe/Berlin';
+  const currency = group.currency || 'EUR';
   const city = group.city || 'Heidelberg';
-  const location = `${group.place}, ${group.area}, ${city}`;
+  const locParts = [];
+  for (const raw of [group.place, group.area, city, group.country]) {
+    const p = String(raw || '').trim();
+    if (!p || locParts.some(prev => prev.toLowerCase() === p.toLowerCase())) continue;
+    locParts.push(p);
+  }
+  const location = locParts.join(', ');
   const descriptionParts = [group.desc];
   if (group.spot) descriptionParts.push(`Meeting spot: ${group.spot}`);
   if (group.tips) descriptionParts.push(`Good to know: ${group.tips}`);
-  if (group.cost) descriptionParts.push(`Cost: EUR ${group.cost} per meetup`);
+  if (group.cost) descriptionParts.push(`Cost: ${currency} ${group.cost} per meetup`);
   const description = descriptionParts.filter(Boolean).join('\n\n');
 
   // Compute EXDATEs for the next 12 weekly occurrences if skipped or paused
@@ -47,10 +55,10 @@ function buildGroupEventLines(group, opts = {}) {
     'BEGIN:VEVENT',
     `UID:common-${group.id}-${ymd(start)}@common.local`,
     `DTSTAMP:${formatIcsUtc(new Date(nowTs))}`,
-    `DTSTART;TZID=Europe/Berlin:${formatIcsLocal(start)}`,
-    `DTEND;TZID=Europe/Berlin:${formatIcsLocal(end)}`,
+    `DTSTART;TZID=${tz}:${formatIcsLocal(start)}`,
+    `DTEND;TZID=${tz}:${formatIcsLocal(end)}`,
     ...(group.weekly ? ['RRULE:FREQ=WEEKLY'] : []),
-    ...(exdates.length ? [`EXDATE;TZID=Europe/Berlin:${exdates.join(',')}`] : []),
+    ...(exdates.length ? [`EXDATE;TZID=${tz}:${exdates.join(',')}`] : []),
     `SUMMARY:${escapeIcsText(group.name)}`,
     `LOCATION:${escapeIcsText(location)}`,
     `DESCRIPTION:${escapeIcsText(description)}`,

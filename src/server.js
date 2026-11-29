@@ -13,15 +13,23 @@ import {
 import {
   createDb,
   createNotification,
+  generateInviteToken,
   getFullState,
   getPublicState,
   getUser,
   getUserByCalendarToken,
   provisionUserFromAuth0,
   rotateCalendarToken,
+  sanitizeAvatarUrl,
   seedDatabase
 } from './db.js';
 import { generateIcs, generateUserCalendarIcs } from './ics.js';
+import {
+  currencyForCountry,
+  normalizeCountryName,
+  normalizeCurrency,
+  normalizeTimezone
+} from '../public/countries.js';
 import {
   getMondayTs,
   isInRatingWindow,
@@ -39,9 +47,17 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
   '.ico': 'image/x-icon'
 };
+
+const ALLOWED_REACTIONS = new Set(['👍', '🎉', '👋', '❤️', '😂']);
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
 
 class HttpError extends Error {
   constructor(message, status = 400) {
@@ -196,8 +212,13 @@ export function createApp(db, opts = {}) {
         const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 40) : existing.name;
         const since = typeof body.since === 'string' && body.since.trim() ? body.since.trim().slice(0, 60) : existing.since;
         const intro = typeof body.intro === 'string' ? body.intro.trim().slice(0, 200) : existing.intro;
+        const country = typeof body.country === 'string' && body.country.trim()
+          ? normalizeCountryName(body.country, existing.country)
+          : existing.country;
         const city = typeof body.city === 'string' && body.city.trim() ? body.city.trim().slice(0, 60) : existing.city;
-        const area = typeof body.area === 'string' && body.area.trim() ? body.area.trim().slice(0, 60) : existing.area;
+        const area = typeof body.area === 'string'
+          ? (body.area.trim().slice(0, 60) || city)
+          : (city !== existing.city ? city : existing.area);
         const preset = AREAS[area];
         const homeLat = Number.isFinite(Number(body.homeLat)) && Math.abs(Number(body.homeLat)) <= 90
           ? Number(body.homeLat)
@@ -216,15 +237,21 @@ export function createApp(db, opts = {}) {
           ? body.availability.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6)
           : existing.availability;
         const newHere = typeof body.newHere === 'boolean' ? (body.newHere ? 1 : 0) : (existing.newHere ? 1 : 0);
+        let avatarUrl = existing.avatarUrl || '';
+        if (typeof body.avatarUrl === 'string') {
+          const clean = sanitizeAvatarUrl(body.avatarUrl);
+          if (clean === null) return json(res, 400, { error: 'Avatar must be an https:// image URL or small PNG/JPEG/WebP upload' });
+          avatarUrl = clean;
+        }
 
         db.prepare(`
           UPDATE users
-          SET name = ?, since = ?, intro = ?, city = ?, area = ?, home_lat = ?, home_lng = ?, languages = ?, interests = ?, availability = ?, new_here = ?
+          SET name = ?, since = ?, intro = ?, country = ?, city = ?, area = ?, home_lat = ?, home_lng = ?, languages = ?, interests = ?, availability = ?, new_here = ?, avatar_url = ?
           WHERE id = ?
         `).run(
-          name, since, intro, city, area, homeLat, homeLng,
+          name, since, intro, country, city, area, homeLat, homeLng,
           JSON.stringify(languages), JSON.stringify(interests), JSON.stringify(availability),
-          newHere, existing.id
+          newHere, avatarUrl, existing.id
         );
 
         broadcast({ type: 'state_changed' });
@@ -273,8 +300,12 @@ export function createApp(db, opts = {}) {
           return json(res, 400, { error: 'Please provide valid group name, category, date, time, and place.' });
         }
 
-        const area = String(body.area || '').trim().slice(0, 60) || me?.area || 'Altstadt';
         const city = String(body.city || '').trim().slice(0, 60) || me?.city || 'Heidelberg';
+        const area = String(body.area || '').trim().slice(0, 60) || (city === me?.city ? me?.area : city) || city;
+        const country = normalizeCountryName(body.country, me?.country || 'Germany');
+        const currency = normalizeCurrency(body.currency, currencyForCountry(country));
+        const timezone = normalizeTimezone(body.timezone, 'Europe/Berlin');
+        const inviteToken = generateInviteToken();
         const [aLat, aLng] = AREAS[area] || [me?.homeLat || 49.4093, me?.homeLng || 8.7100];
         const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
         const duration = [30, 45, 60, 90, 120].includes(Number(body.duration)) ? Number(body.duration) : 60;
@@ -285,7 +316,7 @@ export function createApp(db, opts = {}) {
         const icebreaker = String(body.icebreaker || '').trim().slice(0, 140);
         const lang = Array.isArray(body.lang) && body.lang.length ? body.lang.filter(l => LANGS.includes(l)) : ['English'];
         const langLevel = LANG_LEVELS[body.langLevel] ? body.langLevel : 'all';
-        const cost = Number.isFinite(Number(body.cost)) ? Math.max(0, Math.min(50, Math.round(Number(body.cost)))) : 0;
+        const cost = Number.isFinite(Number(body.cost)) ? Math.max(0, Math.min(100000, Math.round(Number(body.cost)))) : 0;
         const size = Math.max(3, Math.min(12, Number(body.size) || 6));
         const friendsOnly = body.friendsOnly ? 1 : 0;
         const jitter = 0.0015;
@@ -297,9 +328,9 @@ export function createApp(db, opts = {}) {
           ? clientLng : aLng + (Math.random() - 0.5) * jitter;
 
         db.prepare(`
-          INSERT INTO groups (id, name, cat, date, time, duration, weekly, desc, place, area, city, spot, tips, icebreaker, lang, lang_level, cost, size, host, co_host, friends_only, lat, lng, paused_until, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?)
-        `).run(id, name, cat, date, time, duration, weekly, desc, place, area, city, spot, tips, icebreaker, JSON.stringify(lang), langLevel, cost, size, currentUserId, friendsOnly, lat, lng, nowTs);
+          INSERT INTO groups (id, name, cat, date, time, duration, weekly, desc, place, area, city, country, currency, timezone, spot, tips, icebreaker, lang, lang_level, cost, size, host, co_host, friends_only, lat, lng, paused_until, invite_token, pinned_message_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, NULL, ?)
+        `).run(id, name, cat, date, time, duration, weekly, desc, place, area, city, country, currency, timezone, spot, tips, icebreaker, JSON.stringify(lang), langLevel, cost, size, currentUserId, friendsOnly, lat, lng, inviteToken, nowTs);
 
         db.prepare('INSERT INTO memberships (group_id, user_id, rsvp, joined_at) VALUES (?, ?, ?, ?)').run(id, currentUserId, 'going', nowTs);
         db.prepare(`
@@ -377,7 +408,8 @@ export function createApp(db, opts = {}) {
         }
 
         // Full group edit fields (host only)
-        let name = group.name, desc = group.desc, place = group.place, area = group.area, city = group.city;
+        let name = group.name, desc = group.desc, place = group.place, area = group.area, city = group.city, country = group.country || 'Germany';
+        let currency = group.currency || 'EUR', timezone = group.timezone || 'Europe/Berlin';
         let date = group.date, time = group.time, duration = group.duration, weekly = group.weekly;
         let lang = group.lang, langLevel = group.lang_level, cost = group.cost, size = group.size;
         let friendsOnly = group.friends_only, lat = group.lat, lng = group.lng;
@@ -389,23 +421,26 @@ export function createApp(db, opts = {}) {
           if (typeof body.place === 'string' && body.place.trim()) place = body.place.trim().slice(0, 60);
           if (typeof body.area === 'string' && body.area.trim()) area = body.area.trim();
           if (typeof body.city === 'string' && body.city.trim()) city = body.city.trim().slice(0, 60);
+          if (typeof body.country === 'string' && body.country.trim()) country = normalizeCountryName(body.country, country);
+          if (typeof body.currency === 'string' && body.currency.trim()) currency = normalizeCurrency(body.currency, currency);
+          if (typeof body.timezone === 'string' && body.timezone.trim()) timezone = normalizeTimezone(body.timezone, timezone);
           if (typeof body.date === 'string' && body.date.trim()) date = body.date.trim();
           if (typeof body.time === 'string' && body.time.trim()) time = body.time.trim();
           if (typeof body.duration === 'number') duration = Math.max(15, Math.min(360, body.duration));
           if (typeof body.weekly === 'boolean') weekly = body.weekly ? 1 : 0;
           if (Array.isArray(body.lang) && body.lang.length) lang = JSON.stringify(body.lang);
           if (typeof body.langLevel === 'string') langLevel = body.langLevel;
-          if (typeof body.cost === 'number') cost = Math.max(0, Math.min(50, body.cost));
+          if (typeof body.cost === 'number') cost = Math.max(0, Math.min(100000, Math.round(body.cost)));
           if (typeof body.size === 'number') size = Math.max(memberCount, Math.min(20, body.size));
           if (typeof body.friendsOnly === 'boolean') friendsOnly = body.friendsOnly ? 1 : 0;
           if (typeof body.lat === 'number' && typeof body.lng === 'number') { lat = body.lat; lng = body.lng; }
         }
 
         db.prepare(`UPDATE groups SET
-          name=?, desc=?, place=?, area=?, city=?, date=?, time=?, duration=?, weekly=?,
+          name=?, desc=?, place=?, area=?, city=?, country=?, currency=?, timezone=?, date=?, time=?, duration=?, weekly=?,
           lang=?, lang_level=?, cost=?, size=?, friends_only=?, lat=?, lng=?,
           icebreaker=?, tips=?, spot=?, co_host=? WHERE id=?`)
-          .run(name, desc, place, area, city, date, time, duration, weekly,
+          .run(name, desc, place, area, city, country, currency, timezone, date, time, duration, weekly,
                lang, langLevel, cost, size, friendsOnly, lat, lng,
                icebreaker, tips, spot, coHost, groupId);
         broadcast({ type: 'state_changed', groupId });
@@ -465,11 +500,13 @@ export function createApp(db, opts = {}) {
         const currentUserId = authUser.id;
 
         if (action === 'join' && method === 'POST') {
+          const body = await readBody(req);
           const members = db.prepare('SELECT user_id FROM memberships WHERE group_id = ?').all(groupId).map(r => r.user_id);
           if (members.includes(currentUserId)) return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
           if (group.friendsOnly && group.host !== currentUserId && group.coHost !== currentUserId) {
             const isFriendOfHost = db.prepare('SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?').get(currentUserId, group.host);
-            if (!isFriendOfHost) return json(res, 403, { error: 'This group is friends-only' });
+            const hasValidInvite = typeof body.inviteToken === 'string' && body.inviteToken.trim() && body.inviteToken.trim() === groupRow.invite_token;
+            if (!isFriendOfHost && !hasValidInvite) return json(res, 403, { error: 'This group is friends-only' });
           }
           if (members.length >= group.size) return json(res, 409, { error: 'This group is full' });
 
@@ -734,6 +771,165 @@ export function createApp(db, opts = {}) {
         }
       }
 
+      // Invite preview & token rotation
+      const invitePreviewMatch = path.match(/^\/api\/groups\/([a-z0-9_-]+)\/invite$/i);
+      if (invitePreviewMatch && method === 'GET') {
+        const groupId = invitePreviewMatch[1];
+        const token = String(url.searchParams.get('token') || '').trim();
+        const row = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+        if (!row) return json(res, 404, { error: 'Group not found' });
+        if (row.friends_only && (!token || token !== row.invite_token)) {
+          return json(res, 403, { error: 'Invalid or expired invite link' });
+        }
+        const hostRow = db.prepare('SELECT name FROM users WHERE id = ?').get(row.host);
+        const membersCount = db.prepare('SELECT COUNT(*) AS c FROM memberships WHERE group_id = ?').get(groupId).c;
+        return json(res, 200, {
+          valid: true,
+          group: {
+            id: row.id,
+            name: row.name,
+            cat: row.cat,
+            desc: row.desc,
+            date: row.date,
+            time: row.time,
+            duration: row.duration,
+            weekly: Boolean(row.weekly),
+            place: row.place,
+            area: row.area,
+            city: row.city || 'Heidelberg',
+            country: row.country || 'Germany',
+            currency: row.currency || 'EUR',
+            timezone: row.timezone || 'Europe/Berlin',
+            lang: JSON.parse(row.lang),
+            langLevel: row.lang_level || 'all',
+            cost: row.cost,
+            size: row.size,
+            friendsOnly: Boolean(row.friends_only),
+            membersCount,
+            hostName: hostRow?.name || 'Host'
+          }
+        });
+      }
+
+      const inviteRotateMatch = path.match(/^\/api\/groups\/([a-z0-9_-]+)\/invite\/rotate$/i);
+      if (inviteRotateMatch && method === 'POST') {
+        const { user } = await requireAuth(req);
+        const groupId = inviteRotateMatch[1];
+        const row = db.prepare('SELECT host FROM groups WHERE id = ?').get(groupId);
+        if (!row) return json(res, 404, { error: 'Group not found' });
+        if (row.host !== user.id) return json(res, 403, { error: 'Only the host can reset the invite link' });
+        db.prepare('UPDATE groups SET invite_token = ? WHERE id = ?').run(generateInviteToken(), groupId);
+        broadcast({ type: 'state_changed', groupId });
+        return json(res, 200, attachMeta(getFullState(db, user.id, nowTs)));
+      }
+
+      // Chat message reactions, edit, delete & pin
+      const msgActionMatch = path.match(/^\/api\/groups\/([a-z0-9_-]+)\/messages\/(\d+)(?:\/(react|pin))?$/i);
+      if (msgActionMatch) {
+        const { user } = await requireAuth(req);
+        const currentUserId = user.id;
+        const [, groupId, msgIdStr, subAction] = msgActionMatch;
+        const msgId = Number(msgIdStr);
+        const grp = db.prepare('SELECT host, co_host, pinned_message_id FROM groups WHERE id = ?').get(groupId);
+        if (!grp) return json(res, 404, { error: 'Group not found' });
+        const membership = db.prepare('SELECT 1 FROM memberships WHERE group_id = ? AND user_id = ?').get(groupId, currentUserId);
+        if (!membership) return json(res, 403, { error: 'Join the group first' });
+        const msg = db.prepare('SELECT * FROM messages WHERE id = ? AND group_id = ?').get(msgId, groupId);
+        if (!msg) return json(res, 404, { error: 'Message not found' });
+
+        if (subAction === 'react' && method === 'POST') {
+          if (msg.sys) return json(res, 400, { error: 'Cannot react to system messages' });
+          const body = await readBody(req);
+          const emoji = String(body.emoji || '').trim();
+          if (!ALLOWED_REACTIONS.has(emoji)) return json(res, 400, { error: 'Unsupported reaction' });
+          const existing = db.prepare('SELECT 1 FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').get(msgId, currentUserId, emoji);
+          if (existing) {
+            db.prepare('DELETE FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').run(msgId, currentUserId, emoji);
+          } else {
+            db.prepare('INSERT INTO message_reactions (message_id, user_id, emoji) VALUES (?, ?, ?)').run(msgId, currentUserId, emoji);
+          }
+          broadcast({ type: 'state_changed', groupId });
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
+        }
+
+        if (subAction === 'pin' && method === 'POST') {
+          if (grp.host !== currentUserId && grp.co_host !== currentUserId) {
+            return json(res, 403, { error: 'Only host or co-host can pin messages' });
+          }
+          if (msg.sys) return json(res, 400, { error: 'Cannot pin system messages' });
+          const nextPinned = grp.pinned_message_id === msgId ? null : msgId;
+          db.prepare('UPDATE groups SET pinned_message_id = ? WHERE id = ?').run(nextPinned, groupId);
+          broadcast({ type: 'state_changed', groupId });
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
+        }
+
+        if (!subAction && method === 'PATCH') {
+          if (msg.sys || msg.plan_what) return json(res, 400, { error: 'Only text messages can be edited' });
+          if (msg.user_id !== currentUserId) return json(res, 403, { error: 'You can only edit your own messages' });
+          const body = await readBody(req);
+          const text = String(body.text || '').trim().slice(0, 400);
+          if (!text) return json(res, 400, { error: 'Message text is required' });
+          db.prepare('UPDATE messages SET text = ?, edited_at = ? WHERE id = ?').run(text, nowTs, msgId);
+          broadcast({ type: 'state_changed', groupId });
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
+        }
+
+        if (!subAction && method === 'DELETE') {
+          if (msg.sys) return json(res, 400, { error: 'System messages cannot be deleted' });
+          if (msg.user_id !== currentUserId && grp.host !== currentUserId) {
+            return json(res, 403, { error: 'Only the author or host can delete this message' });
+          }
+          if (grp.pinned_message_id === msgId) {
+            db.prepare('UPDATE groups SET pinned_message_id = NULL WHERE id = ?').run(groupId);
+          }
+          db.prepare('DELETE FROM messages WHERE id = ?').run(msgId);
+          broadcast({ type: 'state_changed', groupId });
+          return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
+        }
+      }
+
+      // 1-to-1 Direct Messages
+      const dmReadMatch = path.match(/^\/api\/dms\/([a-z0-9_-]+)\/read$/i);
+      if (dmReadMatch && method === 'POST') {
+        const { user } = await requireAuth(req);
+        const peerId = dmReadMatch[1];
+        db.prepare('UPDATE direct_messages SET read_at = ? WHERE sender_id = ? AND recipient_id = ? AND read_at IS NULL')
+          .run(nowTs, peerId, user.id);
+        return json(res, 200, attachMeta(getFullState(db, user.id, nowTs)));
+      }
+
+      const dmSendMatch = path.match(/^\/api\/dms\/([a-z0-9_-]+)$/i);
+      if (dmSendMatch && method === 'POST') {
+        const { user: me } = await requireAuth(req);
+        const peerId = dmSendMatch[1];
+        if (peerId === me.id) return json(res, 400, { error: 'Cannot message yourself' });
+        const peer = getUser(db, peerId);
+        if (!peer) return json(res, 404, { error: 'User not found' });
+
+        const isBlockedEither = db.prepare(`
+          SELECT 1 FROM blocked_users
+          WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)
+        `).get(me.id, peerId, peerId, me.id);
+        if (isBlockedEither) return json(res, 403, { error: 'Cannot message this user' });
+
+        const connected = db.prepare(`
+          SELECT 1 FROM friendships WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)
+          UNION
+          SELECT 1 FROM memberships m1 JOIN memberships m2 ON m1.group_id = m2.group_id WHERE m1.user_id = ? AND m2.user_id = ?
+          LIMIT 1
+        `).get(me.id, peerId, peerId, me.id, me.id, peerId);
+        if (!connected) return json(res, 403, { error: 'Add as a familiar face or share a group to message' });
+
+        const body = await readBody(req);
+        const text = String(body.text || '').trim().slice(0, 500);
+        if (!text) return json(res, 400, { error: 'Message text is required' });
+
+        db.prepare('INSERT INTO direct_messages (sender_id, recipient_id, text, created_at) VALUES (?, ?, ?, ?)')
+          .run(me.id, peerId, text, nowTs);
+        broadcast({ type: 'state_changed', dmFrom: me.id, dmTo: peerId });
+        return json(res, 201, attachMeta(getFullState(db, me.id, nowTs)));
+      }
+
       const planMatch = path.match(/^\/api\/groups\/([a-z0-9_-]+)\/plans\/(\d+)\/toggle$/i);
       if (planMatch && method === 'POST') {
         const { user } = await requireAuth(req);
@@ -782,6 +978,52 @@ export function createApp(db, opts = {}) {
         return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
       }
 
+      const blockMatch = path.match(/^\/api\/blocks\/([a-z0-9_-]+)\/toggle$/i);
+      if (blockMatch && method === 'POST') {
+        const { user: me } = await requireAuth(req);
+        const currentUserId = me.id;
+        const targetId = blockMatch[1];
+        if (targetId === currentUserId) return json(res, 400, { error: 'Cannot block yourself' });
+        const target = getUser(db, targetId);
+        if (!target) return json(res, 404, { error: 'User not found' });
+
+        const existing = db.prepare('SELECT 1 FROM blocked_users WHERE user_id = ? AND blocked_id = ?').get(currentUserId, targetId);
+        if (existing) {
+          db.prepare('DELETE FROM blocked_users WHERE user_id = ? AND blocked_id = ?').run(currentUserId, targetId);
+        } else {
+          db.prepare('INSERT INTO blocked_users (user_id, blocked_id, created_at) VALUES (?, ?, ?)').run(currentUserId, targetId, nowTs);
+          db.prepare('DELETE FROM friendships WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)').run(currentUserId, targetId, targetId, currentUserId);
+        }
+        return json(res, 200, attachMeta(getFullState(db, currentUserId, nowTs)));
+      }
+
+      if (path === '/api/reports' && method === 'POST') {
+        const { user: me } = await requireAuth(req);
+        const body = await readBody(req);
+        const targetType = body.targetType === 'user' || body.targetType === 'group' ? body.targetType : null;
+        const targetId = String(body.targetId || '').trim().slice(0, 64);
+        const reason = String(body.reason || '').trim().slice(0, 100);
+        const details = String(body.details || '').trim().slice(0, 400);
+
+        if (!targetType || !targetId || !reason) {
+          return json(res, 400, { error: 'Report requires targetType, targetId, and reason' });
+        }
+        if (targetType === 'user') {
+          if (targetId === me.id) return json(res, 400, { error: 'Cannot report yourself' });
+          if (!getUser(db, targetId)) return json(res, 404, { error: 'User not found' });
+        } else {
+          const exists = db.prepare('SELECT 1 FROM groups WHERE id = ?').get(targetId);
+          if (!exists) return json(res, 404, { error: 'Group not found' });
+        }
+
+        const info = db.prepare(`
+          INSERT INTO reports (reporter_id, target_type, target_id, reason, details, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(me.id, targetType, targetId, reason, details, nowTs);
+
+        return json(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
+      }
+
       if (path === '/api/reset' && method === 'POST') {
         if (!allowDemoReset) {
           return json(res, 403, { error: 'Demo reset is disabled' });
@@ -791,6 +1033,41 @@ export function createApp(db, opts = {}) {
         const { user } = provisionUserFromAuth0(db, claims);
         broadcast({ type: 'state_changed' });
         return json(res, 200, attachMeta(getFullState(db, user.id, nowTs)));
+      }
+
+      // Shareable Open Graph group link (/g/:id)
+      const shareMatch = path.match(/^\/g\/([a-z0-9_-]+)$/i);
+      if (shareMatch && method === 'GET') {
+        const groupId = shareMatch[1];
+        const invite = String(url.searchParams.get('invite') || '').trim();
+        const row = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+        const validInvite = row && invite && invite === row.invite_token;
+        const canPreview = row && (!row.friends_only || validInvite);
+        const title = canPreview ? `${row.name} · Common` : 'Common · Weekly small-group meetups';
+        const description = canPreview
+          ? `${row.desc} — ${row.city || row.area}, ${row.country || 'Germany'} (${row.time})`
+          : 'You have been invited to join a small weekly meetup on Common.';
+        const hashTarget = row
+          ? `/#group-${encodeURIComponent(row.id)}${invite ? `?invite=${encodeURIComponent(invite)}` : ''}`
+          : '/#discover';
+        const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>${escHtml(title)}</title>
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="${escHtml(title)}">
+  <meta property="og:description" content="${escHtml(description)}">
+  <meta name="twitter:card" content="summary">
+  <meta http-equiv="refresh" content="0;url=${escHtml(hashTarget)}">
+</head>
+<body>
+  <p>Redirecting to <a href="${escHtml(hashTarget)}">${escHtml(title)}</a>…</p>
+  <script>location.replace(${JSON.stringify(hashTarget)});</script>
+</body>
+</html>`;
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(html);
       }
 
       // Static files

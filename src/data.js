@@ -13,7 +13,10 @@ export const AREAS = {
   'Bahnstadt':         [49.3980, 8.6720]
 };
 
-export const LANGS = ['English', 'German', 'Spanish', 'French', 'Turkish', 'Arabic'];
+export const LANGS = [
+  'English', 'German', 'Spanish', 'French', 'Portuguese', 'Italian',
+  'Dutch', 'Polish', 'Turkish', 'Arabic', 'Japanese', 'Korean', 'Mandarin', 'Hindi'
+];
 
 export const LANG_LEVELS = {
   all: 'All levels welcome',
@@ -54,7 +57,10 @@ export const SEED_PEOPLE = [
   { id: 'luca', name: 'Luca', since: 'Moved here 2 weeks ago', newHere: true, verified: true, city: 'Heidelberg', area: 'Weststadt', homeLat: 49.3990, homeLng: 8.6870, languages: ['English', 'German'], interests: ['Cooking', 'Cycling'], availability: [1, 5], intro: 'Just arrived from Milan. Happy to trade pasta recipes!' },
   { id: 'ana', name: 'Ana', since: 'Moved here 1 month ago', newHere: true, verified: true, city: 'Heidelberg', area: 'Neuenheim', homeLat: 49.4160, homeLng: 8.6950, languages: ['English', 'Spanish', 'German'], interests: ['Language exchange', 'Coffee & chat', 'Cooking'], availability: [1, 5], intro: 'Practising my German and always down for a coffee.' },
   { id: 'noah', name: 'Noah', since: 'Moved here 8 months ago', newHere: false, verified: true, city: 'Heidelberg', area: 'Neuenheim', homeLat: 49.4160, homeLng: 8.6950, languages: ['English'], interests: ['Hiking', 'Climbing'], availability: [6], intro: 'From Toronto, here for a postdoc. Always looking for the next viewpoint.' },
-  { id: 'marta', name: 'Marta', since: 'Grew up in Heidelberg', newHere: false, verified: true, city: 'Heidelberg', area: 'Weststadt', homeLat: 49.3990, homeLng: 8.6870, languages: ['German', 'English'], interests: ['Language exchange', 'Books', 'Coffee & chat'], availability: [1], intro: 'Born here, teacher by day. Happy to help with German, slowly.' }
+  { id: 'marta', name: 'Marta', since: 'Grew up in Heidelberg', newHere: false, verified: true, city: 'Heidelberg', area: 'Weststadt', homeLat: 49.3990, homeLng: 8.6870, languages: ['German', 'English'], interests: ['Language exchange', 'Books', 'Coffee & chat'], availability: [1], intro: 'Born here, teacher by day. Happy to help with German, slowly.' },
+  { id: 'claire', name: 'Claire', since: 'Moved here 5 months ago', newHere: false, verified: true, country: 'United Kingdom', city: 'London', area: 'Shoreditch', homeLat: 51.5246, homeLng: -0.0780, languages: ['English', 'French'], interests: ['Running', 'Coffee & chat'], availability: [3, 6], intro: 'Product manager who recently relocated to East London. Always up for canal runs and flat whites.' },
+  { id: 'kenji', name: 'Kenji', since: 'Moved here 4 months ago', newHere: false, verified: true, country: 'Japan', city: 'Tokyo', area: 'Shibuya', homeLat: 35.6595, homeLng: 139.7004, languages: ['English', 'Japanese'], interests: ['Photography', 'Coworking', 'Coffee & chat'], availability: [4, 0], intro: 'Designer working remotely in Tokyo. Hosting relaxed Sunday camera walks.' },
+  { id: 'ines', name: 'Inês', since: 'Grew up in Lisbon', newHere: false, verified: true, country: 'Portugal', city: 'Lisbon', area: 'Príncipe Real', homeLat: 38.7162, homeLng: -9.1486, languages: ['Portuguese', 'English', 'Spanish'], interests: ['Coffee & chat', 'Creative', 'Board games'], availability: [2, 5], intro: 'Local illustrator welcoming newcomers to Lisbon for slow evening sketch & coffee sessions.' }
 ];
 
 export const SEED_FRIENDS = ['kofi', 'priya'];
@@ -234,6 +240,57 @@ export const SEED_GROUPS = [
     lat: 49.4048, lng: 8.6878,
     chat: [
       { from: 'priya', text: 'Keeping this one small for people we already met at Focus & Coffee or runs.' }
+    ]
+  },
+  {
+    id: 'london-run', name: 'Regent’s Canal Morning Run', cat: 'running', dow: 6, time: '09:30', duration: 50, weekly: true,
+    desc: 'Easy 5 km jog along Regent’s Canal followed by pastries at Broadway Market.',
+    place: 'Victoria Park Gate', area: 'Hackney', city: 'London', country: 'United Kingdom', currency: 'GBP', timezone: 'Europe/London',
+    spot: 'By the pavilion café benches just inside the west gate',
+    tips: 'Conversational pace, bag drop available at the café.',
+    icebreaker: 'Best coffee spot you have found in London so far?',
+    lang: ['English'], langLevel: 'all', cost: 0, size: 6, host: 'claire', coHost: null, friendsOnly: false,
+    members: ['claire'],
+    rsvp: { claire: 'going' },
+    welcomeBuddy: 'claire',
+    pastWeeks: [],
+    lat: 51.5365, lng: -0.0390,
+    chat: [
+      { from: 'claire', text: 'Newcomers to London welcome! We run slow and always grab coffee after.' }
+    ]
+  },
+  {
+    id: 'tokyo-photo', name: 'Shibuya Dusk Photo Walk', cat: 'photography', dow: 0, time: '16:30', duration: 75, weekly: true,
+    desc: 'Capture neon reflections and quiet side streets from Yoyogi to Shibuya.',
+    place: 'Yoyogi Park South Gate', area: 'Shibuya', city: 'Tokyo', country: 'Japan', currency: 'JPY', timezone: 'Asia/Tokyo',
+    spot: 'Next to the clock tower by Harajuku Gate',
+    tips: 'Any camera or smartphone works; we finish at a nearby kissaten.',
+    icebreaker: 'Which Tokyo neighbourhood feels most like home to you?',
+    lang: ['English', 'Japanese'], langLevel: 'all', cost: 500, size: 6, host: 'kenji', coHost: null, friendsOnly: false,
+    members: ['kenji'],
+    rsvp: { kenji: 'going' },
+    welcomeBuddy: 'kenji',
+    pastWeeks: [],
+    lat: 35.6717, lng: 139.6949,
+    chat: [
+      { from: 'kenji', text: '¥500 covers a shared coffee/tea round at the end. See you Sunday!' }
+    ]
+  },
+  {
+    id: 'lisbon-sketch', name: 'Príncipe Real Sketch & Espresso', cat: 'creative', dow: 2, time: '18:00', duration: 60, weekly: true,
+    desc: 'Bring a sketchbook under the cedar tree and unwind with newcomers and locals.',
+    place: 'Jardim do Príncipe Real', area: 'Príncipe Real', city: 'Lisbon', country: 'Portugal', currency: 'EUR', timezone: 'Europe/Lisbon',
+    spot: 'At the wooden kiosk terrace facing the giant cedar tree',
+    tips: 'Zero drawing experience required — spare pens always on the table.',
+    icebreaker: 'What brought you to Lisbon?',
+    lang: ['English', 'Portuguese'], langLevel: 'all', cost: 0, size: 6, host: 'ines', coHost: null, friendsOnly: false,
+    members: ['ines'],
+    rsvp: { ines: 'going' },
+    welcomeBuddy: 'ines',
+    pastWeeks: [],
+    lat: 38.7162, lng: -9.1486,
+    chat: [
+      { from: 'ines', text: 'We grab a table at the kiosk terrace every Tuesday at 18:00!' }
     ]
   }
 ];

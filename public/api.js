@@ -54,13 +54,16 @@ export async function connectEvents(onStateUpdated) {
           sseRefreshTimer = setTimeout(async () => {
             const active = document.activeElement;
             // Don't interrupt user typing in multi-field forms
-            if (active && active.closest && (active.closest('#start-form') || active.closest('#edit-form') || active.closest('#profile-form'))) return;
-            const savedVal = active && (active.id === 'chat-input' || active.id === 'arrival-note-input') ? active.value : null;
+            if (active && active.closest && (active.closest('#start-form') || active.closest('#edit-form') || active.closest('#profile-form') || active.closest('#msg-edit-form'))) return;
+            const savedVal = active && (active.id === 'chat-input' || active.id === 'arrival-note-input' || active.id === 'dm-input') ? active.value : null;
             const savedId = active?.id || null;
             try {
               const res = await api('/api/state');
-              mergeState(res);
-              onStateUpdated?.();
+              if (onStateUpdated) {
+                onStateUpdated(res, msg);
+              } else {
+                mergeState(res);
+              }
               if (savedId && savedVal !== null) {
                 const el = document.getElementById(savedId);
                 if (el) {

@@ -1,14 +1,19 @@
 import { CATS, svg } from './icons.js';
-import { AREAS } from './map.js';
 import { login } from './auth.js';
 import { api } from './api.js';
 import {
   DAYS,
   avatar,
+  countryOptionsHTML,
   esc,
+  formatLocation,
+  getUnreadDmsFrom,
+  isBlocked,
   isFriend,
+  joinedGroups,
   mergeState,
   person,
+  relTime,
   state,
   ui
 } from './state.js';
@@ -48,11 +53,13 @@ export function renderOnboarding() {
   if (!titleEl || !bodyEl || !footerEl) return;
 
   if (step === 1) {
+    const obArea = me.area && me.area.toLowerCase() !== (me.city || '').toLowerCase() ? me.area : '';
     titleEl.textContent = 'Welcome to Common';
-    bodyEl.innerHTML = `<p class="lead" style="margin:0">Let's personalise your groups. Where are you based?</p>
+    bodyEl.innerHTML = `<p class="lead" style="margin:0">Let's personalise your groups. Where in the world are you based?</p>
+      <div class="field"><label for="ob-country">Country</label><select class="input" id="ob-country">${countryOptionsHTML(me.country || 'Germany')}</select></div>
       <div class="row2">
-        <div class="field"><label for="ob-city">City</label><input type="text" id="ob-city" value="${esc(me.city || 'Heidelberg')}"></div>
-        <div class="field"><label for="ob-area">Neighbourhood</label><input type="text" id="ob-area" value="${esc(me.area || 'Bergheim')}" list="hd-areas"><datalist id="hd-areas">${Object.keys(AREAS).map(a => `<option value="${a}">`).join('')}</datalist></div>
+        <div class="field"><label for="ob-city">City</label><input type="text" id="ob-city" value="${esc(me.city || 'Heidelberg')}" placeholder="e.g. Berlin, Tokyo, London"></div>
+        <div class="field"><label for="ob-area">Neighbourhood <span class="hint">(optional)</span></label><input type="text" id="ob-area" value="${esc(obArea)}" placeholder="e.g. Downtown, Central"></div>
       </div>`;
     footerEl.innerHTML = `<button type="button" class="btn btn-primary" data-act="ob-next" data-step="1">Next</button>
       <button type="button" class="btn-link" data-act="ob-skip">Skip for now</button>`;
@@ -78,6 +85,7 @@ if (sheet) {
   const closeBtn = sheet.querySelector('[data-act="close-sheet"]');
   if (closeBtn) closeBtn.innerHTML = svg('x', 20);
   sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });
+  sheet.addEventListener('close', () => { ui.activeDmUid = null; });
 }
 
 export function renderActivitySheet() {
@@ -110,46 +118,165 @@ export function renderActivitySheet() {
 }
 
 export function openActivitySheet() {
+  ui.activeDmUid = null;
   ui.sheetQuery = '';
   renderActivitySheet();
   sheet.showModal();
 }
 
 export function openProfileSheet(uid) {
+  ui.activeDmUid = null;
   const p = person(uid);
   if (!p) return;
   const signedIn = Boolean(state.authenticated && state.me);
   const isMe = signedIn && uid === state.me.id;
   const friended = signedIn && isFriend(uid);
+  const blocked = signedIn && isBlocked(uid);
   const mutualCount = p.mutualFriendCount || 0;
   const metCount = p.metCount || 0;
   const mutualLine = signedIn && !isMe && (mutualCount > 0 || metCount > 0)
     ? `<p class="note">${metCount > 0 ? `Met ${metCount}× at meetups` : ''}${metCount > 0 && mutualCount > 0 ? ' · ' : ''}${mutualCount > 0 ? `${mutualCount} mutual familiar ${mutualCount === 1 ? 'face' : 'faces'}` : ''}</p>`
     : '';
 
+  const sharesGroup = signedIn && !isMe && joinedGroups().some(g => g.members.includes(uid));
+  const canDm = signedIn && !isMe && !blocked && (friended || sharesGroup);
+  const dmUnread = getUnreadDmsFrom(uid);
+
   document.getElementById('sheet-title').textContent = 'Member profile';
   document.getElementById('sheet-body').innerHTML = `<div class="profile-modal">
-    <div class="pm-head">${avatar(uid, 'lg')}<div><h3>${esc(p.name)} ${p.verified ? `<span class="badge-verified">${svg('shield', 12)}Verified</span>` : ''}</h3><p class="muted">${esc(p.since)} · ${esc(p.area)}, ${esc(p.city || 'Heidelberg')}</p></div></div>
+    <div class="pm-head">${avatar(uid, 'lg')}<div><h3>${esc(p.name)} ${p.verified ? `<span class="badge-verified">${svg('shield', 12)}Verified</span>` : ''}</h3><p class="muted">${esc(p.since)} · ${esc(formatLocation(p.area, p.city || 'Heidelberg', p.country || 'Germany'))}</p></div></div>
     ${p.intro ? `<p>${esc(p.intro)}</p>` : ''}
     ${mutualLine}
     <div class="tags">${p.languages.map(l => `<span class="tag">${svg('globe', 13)}${esc(l)}</span>`).join('')}${p.interests.map(i => `<span class="tag">${esc(i)}</span>`).join('')}</div>
     ${isMe
       ? `<a class="btn btn-secondary" href="#profile" data-act="close-sheet">Edit your profile</a>`
       : signedIn
-        ? `<button type="button" class="btn ${friended ? 'btn-going' : 'btn-primary'}" data-act="toggle-friend" data-uid="${uid}">${svg('heart', 16)}${friended ? 'Familiar face (Friends)' : 'Add as familiar face'}</button>`
+        ? `<div class="safety-actions">
+            ${blocked ? '' : `<div class="safety-row">
+              <button type="button" class="btn ${friended ? 'btn-going' : 'btn-primary'}" data-act="toggle-friend" data-uid="${uid}">${svg('heart', 16)}${friended ? 'Familiar face' : 'Add familiar face'}</button>
+              ${canDm ? `<button type="button" class="btn btn-secondary" data-act="open-dm" data-uid="${uid}">${svg('chat', 16)}Message${dmUnread ? `<span class="unread-badge">${dmUnread}</span>` : ''}</button>` : ''}
+            </div>`}
+            <div class="safety-row">
+              <button type="button" class="btn btn-secondary btn-sm" data-act="toggle-block" data-uid="${uid}">${svg('ban', 14)}${blocked ? 'Unblock user' : 'Block user'}</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-act="report-user" data-uid="${uid}">${svg('flag', 14)}Report</button>
+            </div>
+          </div>`
         : `<button type="button" class="btn btn-primary" data-act="login">Log in to add as familiar face</button>`}
   </div>`;
   if (!sheet.open) sheet.showModal();
 }
 
+export function renderDmSheet(uid, prefill = '') {
+  const p = person(uid);
+  if (!p || !state.me) return;
+  const thread = state.dms?.[uid]?.messages || [];
+  const prevInput = document.getElementById('dm-input')?.value;
+  const draft = prefill || prevInput || '';
+  document.getElementById('sheet-title').textContent = `Message ${p.name}`;
+  document.getElementById('sheet-body').innerHTML = `<div class="dm-modal">
+    <div class="dm-head-bar">
+      <button type="button" class="member-btn" data-act="profile" data-uid="${uid}">
+        ${avatar(uid)}<span class="member-text"><strong>${esc(p.name)}</strong><span>${esc(formatLocation(p.area, p.city || 'Heidelberg', p.country || 'Germany'))}</span></span>
+      </button>
+    </div>
+    <ol class="chat-list dm-list" id="dm-list" aria-label="Direct messages">
+      ${thread.length
+        ? thread.map(m => {
+            const mine = m.from === state.me.id;
+            return `<li class="msg${mine ? ' msg-me' : ''}">${mine ? '' : avatar(m.from)}<div><div class="msg-head">${mine ? '' : `<span class="msg-name">${esc(p.name)}</span>`}<span class="msg-time">${esc(relTime(m.ts))}</span></div><div class="bubble">${esc(m.text)}</div></div></li>`;
+          }).join('')
+        : `<li class="msg-sys">Say hello to ${esc(p.name)}! Messages here are private between you two.</li>`}
+    </ol>
+    <form class="composer" id="dm-form" data-uid="${esc(uid)}" autocomplete="off">
+      <label class="sr-only" for="dm-input">Direct message</label>
+      <input type="text" id="dm-input" name="text" maxlength="500" value="${esc(draft)}" placeholder="Write a private message…" required>
+      <button class="btn btn-primary" type="submit" aria-label="Send message">${svg('send', 18)}</button>
+    </form>
+  </div>`;
+  const list = document.getElementById('dm-list');
+  if (list) list.scrollTop = list.scrollHeight;
+}
+
+export async function openDmSheet(uid, { prefill = '', onRead } = {}) {
+  if (!state.authenticated) {
+    await login({ returnTo: location.hash || '#people' });
+    return;
+  }
+  ui.activeDmUid = uid;
+  renderDmSheet(uid, prefill);
+  if (!sheet.open) sheet.showModal();
+  const inp = document.getElementById('dm-input');
+  if (inp) {
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+  }
+  if (getUnreadDmsFrom(uid) > 0) {
+    try {
+      const res = await api(`/api/dms/${encodeURIComponent(uid)}/read`, { method: 'POST' });
+      mergeState(res);
+      onRead?.();
+    } catch {}
+  }
+}
+
+const REPORT_REASONS = [
+  'Harassment or disrespectful behaviour',
+  'Spam, ads, or solicitation',
+  'Repeated no-show or disruptive conduct',
+  'In-person safety concern',
+  'Other'
+];
+
+export function openReportSheet({ targetType, targetId, targetLabel }) {
+  ui.activeDmUid = null;
+  document.getElementById('sheet-title').textContent = targetType === 'group' ? 'Report group' : 'Report member';
+  document.getElementById('sheet-body').innerHTML = `<div class="profile-modal">
+    <p class="muted">Reporting <strong>${esc(targetLabel)}</strong>. Reports are private and help keep Common safe.</p>
+    <form id="report-form" style="display:flex;flex-direction:column;gap:12px">
+      <input type="hidden" name="targetType" value="${esc(targetType)}">
+      <input type="hidden" name="targetId" value="${esc(targetId)}">
+      <div class="field">
+        <label for="rep-reason">Reason</label>
+        <select class="input" id="rep-reason" name="reason" required>
+          ${REPORT_REASONS.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field">
+        <label for="rep-details">Details <span class="hint">(optional)</span></label>
+        <textarea id="rep-details" name="details" maxlength="400" placeholder="Share any helpful context…"></textarea>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-sm danger-btn">${svg('flag', 14)}Submit report</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-act="close-sheet">Cancel</button>
+      </div>
+    </form>
+  </div>`;
+  if (!sheet.open) sheet.showModal();
+}
+
+export function browserAlertsEnabled() {
+  return typeof Notification !== 'undefined'
+    && Notification.permission === 'granted'
+    && localStorage.getItem('common-browser-alerts') === 'on';
+}
+
 export async function openNotificationsSheet({ onRead } = {}) {
+  ui.activeDmUid = null;
   if (!state.authenticated) {
     await login({ returnTo: location.hash || '#discover' });
     return;
   }
   document.getElementById('sheet-title').textContent = 'Notifications';
   const items = state.notifications || [];
-  document.getElementById('sheet-body').innerHTML = items.length
+  const alertsSupported = typeof Notification !== 'undefined';
+  const alertsOn = browserAlertsEnabled();
+  const alertsBar = alertsSupported
+    ? `<div class="alerts-bar">
+        <span><strong>Browser alerts</strong><br><span class="muted">Notify me about new messages &amp; spots when this tab is in the background.</span></span>
+        <button type="button" class="btn btn-sm ${alertsOn ? 'btn-going' : 'btn-secondary'}" data-act="toggle-alerts">${svg('bell', 14)}${alertsOn ? 'Alerts on' : 'Enable alerts'}</button>
+      </div>`
+    : '';
+  document.getElementById('sheet-body').innerHTML = alertsBar + (items.length
     ? `<ul class="notif-list">${items.map(n => `
         <li class="notif-item${n.read ? '' : ' unread'}">
           <div class="notif-item-head"><strong>${esc(n.title)}</strong></div>
@@ -159,7 +286,7 @@ export async function openNotificationsSheet({ onRead } = {}) {
             ${n.link ? `<a class="btn btn-secondary btn-sm" href="${esc(n.link)}" data-act="close-sheet">Open</a>` : ''}
           </div>
         </li>`).join('')}</ul>`
-    : `<div class="profile-modal"><p class="muted">You're all caught up! Reminders and waitlist spots will appear here.</p></div>`;
+    : `<div class="profile-modal"><p class="muted">You're all caught up! Reminders and waitlist spots will appear here.</p></div>`);
   sheet.showModal();
   try {
     const res = await api('/api/notifications/read', { method: 'POST' });

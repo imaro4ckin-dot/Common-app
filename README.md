@@ -26,11 +26,12 @@ Every part of the backend and frontend runs directly on standard platform APIs:
 
 ## Key Features
 
-- **Smart Discovery & Multi-City Map** — Filter by activity, language, distance, friends, or newcomers; ranked by shared interests, weekday availability, proximity, and familiar faces. Interactive OpenStreetMap / Leaflet map with distance rings and global Nominatim location search.
+- **Worldwide Discovery, Search & Multi-Country Map** — Select **any country** (full ISO 3166-1 list) in Onboarding, Profile, Discover, and Start/Edit Group; search by name, place, city, country, or description; filter by activity, country, language (14 global languages), distance, friends, or newcomers. Interactive OpenStreetMap / Leaflet map with distance rings and country-aware global Nominatim location search.
 - **Per-Session Attendance & Co-Attendance** — Weekly Going / Skip RSVPs reset cleanly per session, track real meetups attended, highlight member streaks/tenure, and display `"Met N×"` co-attendance history.
 - **Anti-Awkwardness Toolkit** — Day-of `"I'm here"` arrival check-ins with `"what I'm wearing"` notes, a rotating **Welcome buddy** volunteer role (arrives 5 minutes early for newcomers), pinned weekly icebreakers, and newcomer tips.
 - **Post-Meetup Connection Loop** — 6-hour post-session rating window paired with `"Who did you click with?"` 1-tap familiar-face and coffee catch-up prompts.
-- **People Directory & Host Management** — People tab sorted by shared groups, newcomers, and shared interests; full host group editing (`#edit-group-*`), co-host delegation, host transfer, 2-week group pause, member removal, and group deletion.
+- **Live Chat with Timestamps & Unread Badges** — Server-Sent Events (`/api/events`) keep group chat, extra plans, RSVPs, and arrival check-ins synced live, with relative message timestamps and per-group unread badges in My Groups and the navigation bar.
+- **People Directory, Host Controls & Community Safety** — People tab sorted by shared groups, newcomers, and shared interests; host group editing (`#edit-group-*`), co-host delegation, host transfer, 2-week pause, inline two-step member removal (`kick`) and group deletion; user **blocking** (hides messages & removes friendship) and **reporting** for users and groups.
 - **Waitlists & 1-Click Spin-Offs** — Automatic waitlist promotion with in-app notifications when a spot opens, plus 1-click spin-off group creation that invites waitlisted peers when 2+ people are waiting.
 - **Live Real-Time Sync** — Server-Sent Events (`/api/events`) keep group chat, extra plans, RSVPs, and arrival check-ins updated live without polling.
 - **RFC 5545 Live Calendar Subscriptions** — Hand-rolled `.ics` / `webcal://` feeds with `RRULE:FREQ=WEEKLY` and automatic `EXDATE` exclusions for skipped or paused weeks, secured by rotatable 192-bit per-user feed tokens.
@@ -135,8 +136,9 @@ common-app/
 │   ├── app.js           # Router, render loop, and startup bootstrap
 │   ├── auth.js          # Auth0 SPA client init, login/logout, silent tokens
 │   ├── api.js           # Authenticated fetch client & SSE reconnection logic
-│   ├── state.js         # Shared state, UI flags, formatting & calendar helpers
-│   ├── sheets.js        # Toast, 3-step onboarding dialog, and modal sheets
+│   ├── state.js         # Shared state, UI flags, formatting, unread & calendar helpers
+│   ├── countries.js     # Complete ISO 3166-1 country list & normalization helpers
+│   ├── sheets.js        # Toast, 3-step onboarding dialog, and modal/report sheets
 │   ├── events/
 │   │   ├── clicks.js    # Delegated click action handlers
 │   │   └── forms.js     # Form change, input, and submit handlers
@@ -191,6 +193,8 @@ Protected endpoints require `Authorization: Bearer <access_token>`. Signed-out r
 | `GET` | `/api/calendar/:token.ics` | Feed token | Combined live `.ics` subscription feed for all joined groups |
 | `POST` | `/api/wishlist` | Bearer | Toggle category demand wish |
 | `POST` | `/api/friends/:id/toggle` | Bearer | Add / remove a familiar face |
+| `POST` | `/api/blocks/:id/toggle` | Bearer | Block / unblock a user (hides chat messages & removes friendship) |
+| `POST` | `/api/reports` | Bearer | Submit a safety report for a user or group |
 | `POST` | `/api/reset` | Bearer + flag | Re-seed database (only when `ALLOW_DEMO_RESET=true`) |
 
 ---

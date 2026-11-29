@@ -22,6 +22,19 @@ export function generateCalendarToken() {
   return randomBytes(24).toString('base64url');
 }
 
+export function generateInviteToken() {
+  return randomBytes(16).toString('base64url');
+}
+
+export function sanitizeAvatarUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const val = raw.trim();
+  if (!val) return '';
+  if (/^https:\/\/[^\s"'<>]{4,500}$/i.test(val)) return val;
+  if (/^data:image\/(jpeg|png|webp);base64,[a-z0-9+/=]{16,65000}$/i.test(val)) return val;
+  return null;
+}
+
 function ensureColumn(db, table, colName, colDef) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
   if (!cols.includes(colName)) {
@@ -49,6 +62,7 @@ export function createDb(dbPath = ':memory:') {
       since TEXT NOT NULL,
       new_here INTEGER NOT NULL DEFAULT 1,
       verified INTEGER NOT NULL DEFAULT 0,
+      country TEXT NOT NULL DEFAULT 'Germany',
       city TEXT NOT NULL DEFAULT 'Heidelberg',
       area TEXT NOT NULL DEFAULT 'Bergheim',
       home_lat REAL NOT NULL DEFAULT 49.4055,
@@ -56,7 +70,8 @@ export function createDb(dbPath = ':memory:') {
       languages TEXT NOT NULL DEFAULT '["English"]',
       interests TEXT NOT NULL DEFAULT '[]',
       availability TEXT NOT NULL DEFAULT '[]',
-      intro TEXT NOT NULL DEFAULT ''
+      intro TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS groups (
@@ -71,6 +86,9 @@ export function createDb(dbPath = ':memory:') {
       place TEXT NOT NULL,
       area TEXT NOT NULL,
       city TEXT NOT NULL DEFAULT 'Heidelberg',
+      country TEXT NOT NULL DEFAULT 'Germany',
+      currency TEXT NOT NULL DEFAULT 'EUR',
+      timezone TEXT NOT NULL DEFAULT 'Europe/Berlin',
       spot TEXT NOT NULL DEFAULT '',
       tips TEXT NOT NULL DEFAULT '',
       icebreaker TEXT NOT NULL DEFAULT '',
@@ -84,6 +102,8 @@ export function createDb(dbPath = ':memory:') {
       lat REAL NOT NULL,
       lng REAL NOT NULL,
       paused_until TEXT,
+      invite_token TEXT,
+      pinned_message_id INTEGER,
       created_at INTEGER NOT NULL
     );
 
@@ -119,8 +139,18 @@ export function createDb(dbPath = ':memory:') {
       text TEXT,
       plan_what TEXT,
       plan_when TEXT,
+      edited_at INTEGER,
       created_at INTEGER NOT NULL,
       FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS message_reactions (
+      message_id INTEGER NOT NULL,
+      user_id TEXT NOT NULL,
+      emoji TEXT NOT NULL,
+      PRIMARY KEY (message_id, user_id, emoji),
+      FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS plan_participants (
@@ -180,27 +210,76 @@ export function createDb(dbPath = ':memory:') {
       created_at INTEGER NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS blocked_users (
+      user_id TEXT NOT NULL,
+      blocked_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, blocked_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (blocked_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reporter_id TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (reporter_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS direct_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      read_at INTEGER,
+      FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE
+    );
   `);
 
   // Safe migrations for existing databases
   ensureColumn(db, 'users', 'auth0_sub', 'TEXT');
   ensureColumn(db, 'users', 'calendar_token', 'TEXT');
+  ensureColumn(db, 'users', 'country', "TEXT NOT NULL DEFAULT 'Germany'");
   ensureColumn(db, 'users', 'city', "TEXT NOT NULL DEFAULT 'Heidelberg'");
   ensureColumn(db, 'users', 'home_lat', 'REAL NOT NULL DEFAULT 49.4055');
   ensureColumn(db, 'users', 'home_lng', 'REAL NOT NULL DEFAULT 8.6900');
+  ensureColumn(db, 'users', 'avatar_url', "TEXT NOT NULL DEFAULT ''");
 
   ensureColumn(db, 'groups', 'city', "TEXT NOT NULL DEFAULT 'Heidelberg'");
+  ensureColumn(db, 'groups', 'country', "TEXT NOT NULL DEFAULT 'Germany'");
+  ensureColumn(db, 'groups', 'currency', "TEXT NOT NULL DEFAULT 'EUR'");
+  ensureColumn(db, 'groups', 'timezone', "TEXT NOT NULL DEFAULT 'Europe/Berlin'");
   ensureColumn(db, 'groups', 'tips', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'groups', 'icebreaker', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'groups', 'lang_level', "TEXT NOT NULL DEFAULT 'all'");
   ensureColumn(db, 'groups', 'co_host', 'TEXT');
   ensureColumn(db, 'groups', 'paused_until', 'TEXT');
+  ensureColumn(db, 'groups', 'invite_token', 'TEXT');
+  ensureColumn(db, 'groups', 'pinned_message_id', 'INTEGER');
+
+  ensureColumn(db, 'messages', 'edited_at', 'INTEGER');
 
   ensureColumn(db, 'memberships', 'arrived_at', 'INTEGER');
 
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_auth0_sub ON users(auth0_sub) WHERE auth0_sub IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_calendar_token ON users(calendar_token) WHERE calendar_token IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_groups_invite_token ON groups(invite_token) WHERE invite_token IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id, group_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_group_created ON messages(group_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_reactions_msg ON message_reactions(message_id);
+    CREATE INDEX IF NOT EXISTS idx_attendance_group_session ON session_attendance(group_id, session_date);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, read);
+    CREATE INDEX IF NOT EXISTS idx_blocked_users_user ON blocked_users(user_id);
+    CREATE INDEX IF NOT EXISTS idx_dm_pair_created ON direct_messages(sender_id, recipient_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_dm_recipient_unread ON direct_messages(recipient_id, read_at);
   `);
 
   const count = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
@@ -213,6 +292,15 @@ export function createDb(dbPath = ':memory:') {
       const updToken = db.prepare('UPDATE users SET calendar_token = ? WHERE id = ?');
       for (const row of missingTokens) {
         updToken.run(generateCalendarToken(), row.id);
+      }
+    }
+
+    // Backfill invite tokens for legacy groups
+    const missingInvites = db.prepare("SELECT id FROM groups WHERE invite_token IS NULL OR invite_token = ''").all();
+    if (missingInvites.length > 0) {
+      const updInv = db.prepare('UPDATE groups SET invite_token = ? WHERE id = ?');
+      for (const row of missingInvites) {
+        updInv.run(generateInviteToken(), row.id);
       }
     }
 
@@ -244,6 +332,10 @@ export function createDb(dbPath = ':memory:') {
 
 export function seedDatabase(db) {
   db.exec(`
+    DELETE FROM direct_messages;
+    DELETE FROM message_reactions;
+    DELETE FROM reports;
+    DELETE FROM blocked_users;
     DELETE FROM notifications;
     DELETE FROM session_attendance;
     DELETE FROM waitlist;
@@ -258,8 +350,8 @@ export function seedDatabase(db) {
   `);
 
   const insertUser = db.prepare(`
-    INSERT INTO users (id, auth0_sub, calendar_token, name, since, new_here, verified, city, area, home_lat, home_lng, languages, interests, availability, intro)
-    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO users (id, auth0_sub, calendar_token, name, since, new_here, verified, country, city, area, home_lat, home_lng, languages, interests, availability, intro, avatar_url)
+    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   for (const p of SEED_PEOPLE) {
@@ -271,6 +363,7 @@ export function seedDatabase(db) {
       p.since,
       p.newHere ? 1 : 0,
       p.verified ? 1 : 0,
+      p.country || 'Germany',
       p.city || 'Heidelberg',
       p.area,
       p.homeLat ?? dLat,
@@ -278,7 +371,8 @@ export function seedDatabase(db) {
       JSON.stringify(p.languages),
       JSON.stringify(p.interests),
       JSON.stringify(p.availability),
-      p.intro || ''
+      p.intro || '',
+      p.avatarUrl || ''
     );
   }
 
@@ -289,8 +383,8 @@ export function seedDatabase(db) {
   }
 
   const insertGroup = db.prepare(`
-    INSERT INTO groups (id, name, cat, date, time, duration, weekly, desc, place, area, city, spot, tips, icebreaker, lang, lang_level, cost, size, host, co_host, friends_only, lat, lng, paused_until, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO groups (id, name, cat, date, time, duration, weekly, desc, place, area, city, country, currency, timezone, spot, tips, icebreaker, lang, lang_level, cost, size, host, co_host, friends_only, lat, lng, paused_until, invite_token, pinned_message_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
   `);
   const insertMember = db.prepare('INSERT INTO memberships (group_id, user_id, rsvp, joined_at) VALUES (?, ?, ?, ?)');
   const insertAtt = db.prepare(`
@@ -305,9 +399,10 @@ export function seedDatabase(db) {
     const date = nextDay(g.dow, g.time);
     insertGroup.run(
       g.id, g.name, g.cat, date, g.time, g.duration, g.weekly ? 1 : 0,
-      g.desc, g.place, g.area, g.city || 'Heidelberg', g.spot, g.tips || '', g.icebreaker || '',
+      g.desc, g.place, g.area, g.city || 'Heidelberg', g.country || 'Germany', g.currency || 'EUR', g.timezone || 'Europe/Berlin',
+      g.spot, g.tips || '', g.icebreaker || '',
       JSON.stringify(g.lang), g.langLevel || 'all', g.cost, g.size,
-      g.host, g.coHost || null, g.friendsOnly ? 1 : 0, g.lat, g.lng, null, now + idx
+      g.host, g.coHost || null, g.friendsOnly ? 1 : 0, g.lat, g.lng, null, generateInviteToken(), now + idx
     );
 
     const oldestWeek = Array.isArray(g.pastWeeks) && g.pastWeeks.length
@@ -367,12 +462,14 @@ function mapUserRow(row, { includePrivate = false } = {}) {
     since: row.since,
     newHere: Boolean(row.new_here),
     verified: Boolean(row.verified),
+    country: row.country || 'Germany',
     city: row.city || 'Heidelberg',
     area: row.area,
     languages: JSON.parse(row.languages),
     interests: JSON.parse(row.interests),
     availability: JSON.parse(row.availability),
-    intro: row.intro
+    intro: row.intro,
+    avatarUrl: row.avatar_url || ''
   };
   if (includePrivate) {
     base.homeLat = Number.isFinite(row.home_lat) ? row.home_lat : dLat;
@@ -411,10 +508,12 @@ export function provisionUserFromAuth0(db, claims) {
   if (!sub) throw new Error('Missing Auth0 sub claim');
 
   const existing = db.prepare('SELECT * FROM users WHERE auth0_sub = ?').get(sub);
+  const auth0Pic = sanitizeAvatarUrl(claims?.picture || '') || '';
   if (existing) {
     let changed = false;
     let calToken = existing.calendar_token;
     let verified = existing.verified;
+    let avatarUrl = existing.avatar_url || '';
     if (!calToken) {
       calToken = generateCalendarToken();
       changed = true;
@@ -423,8 +522,12 @@ export function provisionUserFromAuth0(db, claims) {
       verified = 1;
       changed = true;
     }
+    if (!avatarUrl && auth0Pic) {
+      avatarUrl = auth0Pic;
+      changed = true;
+    }
     if (changed) {
-      db.prepare('UPDATE users SET calendar_token = ?, verified = ? WHERE id = ?').run(calToken, verified, existing.id);
+      db.prepare('UPDATE users SET calendar_token = ?, verified = ?, avatar_url = ? WHERE id = ?').run(calToken, verified, avatarUrl, existing.id);
     }
     return { user: getUser(db, existing.id), created: false };
   }
@@ -440,9 +543,9 @@ export function provisionUserFromAuth0(db, claims) {
 
   try {
     db.prepare(`
-      INSERT INTO users (id, auth0_sub, calendar_token, name, since, new_here, verified, city, area, home_lat, home_lng, languages, interests, availability, intro)
-      VALUES (?, ?, ?, ?, 'Just arrived', 1, ?, 'Heidelberg', 'Bergheim', ?, ?, '["English"]', '[]', '[]', '')
-    `).run(id, sub, calToken, name, claims.emailVerified ? 1 : 0, dLat, dLng);
+      INSERT INTO users (id, auth0_sub, calendar_token, name, since, new_here, verified, city, area, home_lat, home_lng, languages, interests, availability, intro, avatar_url)
+      VALUES (?, ?, ?, ?, 'Just arrived', 1, ?, 'Heidelberg', 'Bergheim', ?, ?, '["English"]', '[]', '[]', '', ?)
+    `).run(id, sub, calToken, name, claims.emailVerified ? 1 : 0, dLat, dLng, auth0Pic);
     return { user: getUser(db, id), created: true };
   } catch (err) {
     // Handle concurrent first login for the same Auth0 sub
@@ -537,6 +640,11 @@ export function getFullState(db, currentUserId, nowTs = Date.now()) {
   const friendRows = db.prepare('SELECT friend_id FROM friendships WHERE user_id = ?').all(me.id);
   const friends = friendRows.map(r => r.friend_id);
   const friendSet = new Set(friends);
+  const blockedRows = db.prepare('SELECT blocked_id FROM blocked_users WHERE user_id = ?').all(me.id);
+  const blocked = blockedRows.map(r => r.blocked_id);
+  const blockedSet = new Set(blocked);
+  const blockedByRows = db.prepare('SELECT user_id FROM blocked_users WHERE blocked_id = ?').all(me.id);
+  const blockedBySet = new Set(blockedByRows.map(r => r.user_id));
 
   const allFriendRows = db.prepare('SELECT user_id, friend_id FROM friendships').all();
   const friendsOf = {};
@@ -549,12 +657,46 @@ export function getFullState(db, currentUserId, nowTs = Date.now()) {
   const memberRows = db.prepare('SELECT group_id, user_id, joined_at FROM memberships ORDER BY joined_at ASC').all();
   const attRows = db.prepare('SELECT * FROM session_attendance').all();
   const msgRows = db.prepare('SELECT * FROM messages ORDER BY id ASC').all();
+  const reactionRows = db.prepare('SELECT message_id, user_id, emoji FROM message_reactions').all();
   const planRows = db.prepare('SELECT message_id, user_id FROM plan_participants').all();
   const waitlistRows = db.prepare('SELECT group_id, user_id, joined_at FROM waitlist ORDER BY joined_at ASC').all();
   const ratingRows = db.prepare('SELECT group_id, user_id, week_ts, rating FROM meetup_ratings').all();
   const wishRows = db.prepare('SELECT cat, area FROM wishlist WHERE user_id = ?').all(me.id);
   const allWishRows = db.prepare('SELECT cat, area FROM wishlist').all();
   const notifRows = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 30').all(me.id);
+  const dmRows = db.prepare(`
+    SELECT id, sender_id, recipient_id, text, created_at, read_at
+    FROM direct_messages
+    WHERE sender_id = ? OR recipient_id = ?
+    ORDER BY id ASC
+  `).all(me.id, me.id);
+
+  const dms = {};
+  for (const dm of dmRows) {
+    const peerId = dm.sender_id === me.id ? dm.recipient_id : dm.sender_id;
+    if (blockedSet.has(peerId) || blockedBySet.has(peerId)) continue;
+    if (!dms[peerId]) dms[peerId] = { messages: [], unread: 0 };
+    dms[peerId].messages.push({
+      id: dm.id,
+      from: dm.sender_id,
+      to: dm.recipient_id,
+      text: dm.text,
+      ts: dm.created_at,
+      readAt: dm.read_at || null
+    });
+    if (dm.recipient_id === me.id && !dm.read_at) {
+      dms[peerId].unread++;
+    }
+  }
+
+  const reactionsByMsg = new Map();
+  for (const r of reactionRows) {
+    if (blockedSet.has(r.user_id)) continue;
+    if (!reactionsByMsg.has(r.message_id)) reactionsByMsg.set(r.message_id, {});
+    const map = reactionsByMsg.get(r.message_id);
+    if (!map[r.emoji]) map[r.emoji] = [];
+    map[r.emoji].push(r.user_id);
+  }
 
   // Co-attendance: sessions where both me and another user attended ('going' or arrived_at)
   const myAttendedSessions = new Set();
@@ -620,6 +762,9 @@ export function getFullState(db, currentUserId, nowTs = Date.now()) {
       place: g.place,
       area: g.area,
       city: g.city || 'Heidelberg',
+      country: g.country || 'Germany',
+      currency: g.currency || 'EUR',
+      timezone: g.timezone || 'Europe/Berlin',
       spot: g.spot,
       tips: g.tips || '',
       icebreaker: g.icebreaker || '',
@@ -632,7 +777,8 @@ export function getFullState(db, currentUserId, nowTs = Date.now()) {
       friendsOnly: Boolean(g.friends_only),
       lat: g.lat,
       lng: g.lng,
-      pausedUntil: g.paused_until || null
+      pausedUntil: g.paused_until || null,
+      pinnedMessageId: g.pinned_message_id || null
     };
 
     const nextSess = nextSessionDate(parsedBase, nowTs, false);
@@ -672,8 +818,9 @@ export function getFullState(db, currentUserId, nowTs = Date.now()) {
     );
 
     const chat = msgRows
-      .filter(m => m.group_id === g.id)
+      .filter(m => m.group_id === g.id && (!m.user_id || !blockedSet.has(m.user_id)))
       .map(m => {
+        const reactions = reactionsByMsg.get(m.id) || {};
         if (m.sys) return { id: m.id, sys: true, text: m.text, ts: m.created_at };
         if (m.plan_what) {
           return {
@@ -681,10 +828,11 @@ export function getFullState(db, currentUserId, nowTs = Date.now()) {
             from: m.user_id,
             plan: { what: m.plan_what, when: m.plan_when },
             ins: planMap.get(m.id) || [],
+            reactions,
             ts: m.created_at
           };
         }
-        return { id: m.id, from: m.user_id, text: m.text, ts: m.created_at };
+        return { id: m.id, from: m.user_id, text: m.text, editedAt: m.edited_at || null, reactions, ts: m.created_at };
       });
 
     const isCurrentMember = members.includes(currentUserId);
@@ -743,6 +891,8 @@ export function getFullState(db, currentUserId, nowTs = Date.now()) {
     const fullGroup = {
       ...parsedBase,
       spot: isCurrentMember ? parsedBase.spot : '',
+      pinnedMessageId: isCurrentMember ? parsedBase.pinnedMessageId : null,
+      inviteToken: (isCurrentMember || g.host === currentUserId || g.co_host === currentUserId) ? (g.invite_token || null) : null,
       currentSessionDate,
       lastSessionYmd,
       inRatingWindow: isCurrentMember && isInRatingWindow(parsedBase, nowTs),
@@ -797,7 +947,9 @@ export function getFullState(db, currentUserId, nowTs = Date.now()) {
     me,
     people,
     friends,
+    blocked,
     groups: visibleGroups,
+    dms,
     wishes: wishRows,
     wishCounts,
     notifications
@@ -836,6 +988,9 @@ export function getPublicState(db, nowTs = Date.now()) {
       place: g.place,
       area: g.area,
       city: g.city || 'Heidelberg',
+      country: g.country || 'Germany',
+      currency: g.currency || 'EUR',
+      timezone: g.timezone || 'Europe/Berlin',
       spot: '',
       tips: g.tips || '',
       icebreaker: '',
@@ -848,7 +1003,9 @@ export function getPublicState(db, nowTs = Date.now()) {
       friendsOnly: false,
       lat: g.lat,
       lng: g.lng,
-      pausedUntil: g.paused_until || null
+      pausedUntil: g.paused_until || null,
+      pinnedMessageId: null,
+      inviteToken: null
     };
 
     const nextSess = nextSessionDate(parsedBase, nowTs, false);
@@ -900,7 +1057,9 @@ export function getPublicState(db, nowTs = Date.now()) {
     me: null,
     people,
     friends: [],
+    blocked: [],
     groups,
+    dms: {},
     wishes: [],
     wishCounts,
     notifications: []

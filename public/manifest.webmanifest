@@ -1,0 +1,17 @@
+{
+  "name": "Common — Weekly Small-Group Meetups",
+  "short_name": "Common",
+  "description": "Small weekly meetups anywhere in the world so new faces become familiar ones.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F1116",
+  "theme_color": "#2B44D9",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

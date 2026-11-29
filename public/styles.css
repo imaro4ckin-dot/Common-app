@@ -13,6 +13,17 @@
   --r-sm: 10px; --r-md: 16px; --r-lg: 22px;
   --ease-out: cubic-bezier(0.23,1,0.32,1); --ease-drawer: cubic-bezier(0.32,0.72,0,1);
 }
+:root[data-theme="dark"] {
+  --bg: #0F1116; --surface: #181B22; --surface-2: #1F232C; --ink: #ECEEF3; --muted: #A1A7B4;
+  --line: #2A2F3A; --line-strong: #3A404D;
+  --accent: #8193FF; --accent-hover: #9AA8FF; --accent-ink: #0B0E1A; --accent-soft: #222A4F;
+  --new-bg: #4A3B10; --new-fg: #FFE39A; --going: #5ED39C; --going-soft: #163325;
+  --friend-bg: #321C4D; --friend-fg: #E9D5FF;
+  --land: #1A1E24; --park: #1C2A20; --water: #1B3347; --water-ink: #7EA6C6; --road: #2B303A; --rail: #454B57; --label: #8C93A1;
+  --shadow: 0 1px 2px rgba(0,0,0,.35), 0 10px 28px -14px rgba(0,0,0,.7);
+  --backdrop: rgba(0,0,0,.6);
+  color-scheme: dark;
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #0F1116; --surface: #181B22; --surface-2: #1F232C; --ink: #ECEEF3; --muted: #A1A7B4;
@@ -511,5 +522,57 @@ dialog.onboarding-dialog::backdrop { background: var(--backdrop); backdrop-filte
 .people-layout { display: flex; flex-direction: column; gap: 20px; }
 .people-card { flex-direction: column; align-items: flex-start; gap: 6px; padding-block: 14px; }
 .people-card .member-btn { width: 100%; }
-.people-actions { display: flex; padding-left: calc(40px + 12px); }
+.people-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-left: calc(40px + 12px); }
 .people-card .tags { padding-left: calc(40px + 12px); }
+
+/* ── Discover search, chat timestamps, unread badges & safety actions ── */
+.discover-search { display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; min-height: 40px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); flex: 1 1 200px; max-width: 280px; }
+.discover-search:focus-within { border-color: var(--accent); color: var(--ink); }
+.discover-search input { border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 14px; width: 100%; min-width: 0; }
+.msg-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2px; }
+.msg-me .msg-head { justify-content: flex-end; }
+.msg-time { font-size: 11px; color: var(--muted); }
+.unread-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: #d6336c; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
+.nav-unread { margin-left: 2px; }
+.danger-btn { background: #c92a2a; color: #fff; border-color: #c92a2a; }
+.danger-btn:hover { background: #a61e1e; border-color: #a61e1e; }
+.danger-link { color: #c92a2a; display: inline-flex; align-items: center; gap: 5px; }
+.btn-kick { font-size: 12px; color: var(--muted); flex-shrink: 0; }
+.btn-kick:hover { color: #c92a2a; }
+.kick-confirm { display: inline-flex; gap: 6px; flex-shrink: 0; }
+.g-footer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.safety-actions { display: flex; flex-direction: column; gap: 10px; }
+.safety-row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ── Avatars, currency, invite share, chat polish, DMs & alerts ── */
+.av-img { object-fit: cover; display: inline-block; background: var(--surface-2); }
+.avatar-editor { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.amount-row { display: flex; gap: 8px; align-items: center; }
+.amount-row select { flex: 0 0 130px; }
+.amount-row input { flex: 1; min-width: 0; }
+.g-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.member-btns { display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; }
+
+.pinned-msg-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 10px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); border-left: 3px solid var(--accent); font-size: 14px; }
+.pinned-msg-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pinned-msg-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); }
+
+.msg-edited { font-size: 11px; color: var(--muted); font-style: italic; }
+.msg-foot { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.msg-me .msg-foot { justify-content: flex-end; }
+.react-pill { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-size: 12px; cursor: pointer; }
+.react-pill.reacted { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.msg-hover-tools { display: inline-flex; align-items: center; gap: 3px; opacity: .55; transition: opacity 150ms ease; }
+.msg:hover .msg-hover-tools, .msg:focus-within .msg-hover-tools { opacity: 1; }
+.react-add { border: 0; background: transparent; padding: 2px 3px; border-radius: 6px; cursor: pointer; font-size: 13px; line-height: 1; }
+.react-add:hover { background: var(--surface-2); }
+.msg-act { border: 0; background: transparent; color: var(--muted); font: 500 11px var(--font-body); padding: 2px 5px; border-radius: 6px; cursor: pointer; }
+.msg-act:hover { color: var(--ink); background: var(--surface-2); }
+.msg-act-del:hover { color: #c92a2a; }
+.msg-edit-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.msg-edit-form input { flex: 1; min-width: 180px; min-height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--accent); background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; }
+
+.dm-modal { display: flex; flex-direction: column; gap: 12px; padding: 0 20px 20px; }
+.dm-head-bar { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.dm-list { max-height: 320px; min-height: 160px; overflow-y: auto; padding: 4px 2px; }
+.alerts-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 20px 14px; padding: 12px 14px; border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--line); font-size: 13px; }

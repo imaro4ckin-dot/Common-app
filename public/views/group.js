@@ -8,6 +8,7 @@ import {
   countRsvp,
   esc,
   fmt,
+  formatLocation,
   getMemberMeta,
   isFriend,
   isHostOrCoHost,
@@ -18,25 +19,62 @@ import {
   newCount,
   nextSession,
   person,
+  relTime,
   state,
   ui,
   when
 } from '../state.js';
 
+const QUICK_REACTIONS = ['👍', '🎉', '👋', '❤️'];
+
 export function msgHTML(m, g) {
-  if (m.sys) return `<li class="msg-sys">${esc(m.text)}</li>`;
+  const timeTxt = m.ts ? relTime(m.ts) : '';
+  if (m.sys) {
+    return `<li class="msg-sys">${esc(m.text)}${timeTxt ? ` <span class="msg-time">· ${esc(timeTxt)}</span>` : ''}</li>`;
+  }
   const p = person(m.from);
   if (!p) return '';
   const me = m.from === state.me.id;
+  const isHost = g.host === state.me.id;
+  const canPin = isHostOrCoHost(g);
+  const isPinned = g.pinnedMessageId === m.id;
   const roleLabel = m.from === g.host ? ' · host' : m.from === g.coHost ? ' · co-host' : '';
-  const who = me ? '' : `<div class="msg-name">${esc(p.name)}${roleLabel}</div>`;
+  const editedTag = m.editedAt ? ' <span class="msg-edited">(edited)</span>' : '';
+  const metaLine = `<div class="msg-head">${me ? '' : `<span class="msg-name">${esc(p.name)}${roleLabel}</span>`}${timeTxt ? `<span class="msg-time">${esc(timeTxt)}</span>` : ''}${editedTag}</div>`;
+
+  const reactions = m.reactions || {};
+  const activeEmojis = Object.entries(reactions).filter(([, uids]) => uids.length > 0);
+  const reactionPills = activeEmojis.map(([emoji, uids]) => {
+    const mine = uids.includes(state.me.id);
+    return `<button type="button" class="react-pill${mine ? ' reacted' : ''}" data-act="msg-react" data-id="${g.id}" data-mid="${m.id}" data-emoji="${emoji}" aria-pressed="${mine}">${emoji}<span>${uids.length}</span></button>`;
+  }).join('');
+  const quickPicker = QUICK_REACTIONS
+    .filter(e => !reactions[e]?.length)
+    .map(e => `<button type="button" class="react-add" data-act="msg-react" data-id="${g.id}" data-mid="${m.id}" data-emoji="${e}" title="React ${e}" aria-label="React ${e}">${e}</button>`)
+    .join('');
+
+  const actions = [];
+  if (me && !m.plan) actions.push(`<button type="button" class="msg-act" data-act="msg-edit" data-mid="${m.id}">Edit</button>`);
+  if (canPin) actions.push(`<button type="button" class="msg-act" data-act="msg-pin" data-id="${g.id}" data-mid="${m.id}">${isPinned ? 'Unpin' : 'Pin'}</button>`);
+  if (me || isHost) actions.push(`<button type="button" class="msg-act msg-act-del" data-act="msg-delete" data-id="${g.id}" data-mid="${m.id}">Delete</button>`);
+  const footHtml = `<div class="msg-foot">${reactionPills}<span class="msg-hover-tools">${quickPicker}${actions.join('')}</span></div>`;
+
   if (m.plan) {
     const ins = Array.isArray(m.ins) ? m.ins.filter(id => g.members.includes(id)) : [];
     const mine = ins.includes(state.me.id);
-    return `<li class="msg${me ? ' msg-me' : ''}">${me ? '' : avatar(m.from)}<div>${who}<div class="plan"><span class="plan-k">${svg('spark', 14)}Extra plan</span><strong>${esc(m.plan.what)}</strong><span class="muted">${esc(m.plan.when)}</span>
-      <div class="plan-foot"><span class="stack">${ins.map(id => avatar(id)).join('')}</span><span class="muted">${ins.length} in</span><button type="button" class="btn btn-sm ${mine ? 'btn-going' : 'btn-secondary'}" data-act="plan-in" data-id="${g.id}" data-mid="${m.id}" data-key="plan-${m.id}" aria-pressed="${mine}">${mine ? svg('check', 14) : ''}I'm in</button></div></div></div></li>`;
+    return `<li class="msg${me ? ' msg-me' : ''}">${me ? '' : avatar(m.from)}<div>${metaLine}<div class="plan"><span class="plan-k">${svg('spark', 14)}Extra plan</span><strong>${esc(m.plan.what)}</strong><span class="muted">${esc(m.plan.when)}</span>
+      <div class="plan-foot"><span class="stack">${ins.map(id => avatar(id)).join('')}</span><span class="muted">${ins.length} in</span><button type="button" class="btn btn-sm ${mine ? 'btn-going' : 'btn-secondary'}" data-act="plan-in" data-id="${g.id}" data-mid="${m.id}" data-key="plan-${m.id}" aria-pressed="${mine}">${mine ? svg('check', 14) : ''}I'm in</button></div></div>${footHtml}</div></li>`;
   }
-  return `<li class="msg${me ? ' msg-me' : ''}">${me ? '' : avatar(m.from)}<div>${who}<div class="bubble">${esc(m.text)}</div></div></li>`;
+
+  if (me && ui.editingMsgId === m.id) {
+    return `<li class="msg msg-me"><div>${metaLine}<form class="msg-edit-form" id="msg-edit-form" data-id="${g.id}" data-mid="${m.id}">
+      <input type="text" id="msg-edit-input" name="text" maxlength="400" value="${esc(m.text)}" required>
+      <button type="submit" class="btn btn-primary btn-sm">Save</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-act="msg-edit-cancel">Cancel</button>
+    </form></div></li>`;
+  }
+
+  return `<li class="msg${me ? ' msg-me' : ''}">${me ? '' : avatar(m.from)}<div>${metaLine}<div class="bubble">${esc(m.text)}</div>${footHtml}</div></li>`;
 }
 
 export function rsvpSeg(g, small) {
@@ -49,6 +87,7 @@ export function groupView(g) {
   const signedIn = Boolean(state.authenticated && state.me);
   const myId = state.me?.id || null;
   const member = isMember(g);
+  const isHost = Boolean(myId && g.host === myId);
   const host = person(g.host);
   const coHost = g.coHost ? person(g.coHost) : null;
   const full = g.members.length >= g.size;
@@ -68,8 +107,12 @@ export function groupView(g) {
 
   const langBadge = `${langs(g)}${g.langLevel && g.langLevel !== 'all' ? ` · ${LANG_LEVELS[g.langLevel]}` : ''}`;
 
+  const canShare = !g.friendsOnly || Boolean(g.inviteToken);
   const head = `<section class="panel g-head" style="--cat:${c.hue}">
-    <div class="g-title"><span class="cat-tile lg">${svg(g.cat, 28)}</span><div><p class="g-kicker">${c.label} · ${g.distKm.toFixed(1)} km from you</p><h1 tabindex="-1">${esc(g.name)}</h1></div></div>
+    <div class="g-head-row">
+      <div class="g-title"><span class="cat-tile lg">${svg(g.cat, 28)}</span><div><p class="g-kicker">${c.label} · ${g.distKm.toFixed(1)} km from you</p><h1 tabindex="-1">${esc(g.name)}</h1></div></div>
+      ${canShare ? `<button type="button" class="btn btn-secondary btn-sm" data-act="copy-invite" data-id="${g.id}">${svg('share', 15)}${g.friendsOnly ? 'Copy invite link' : 'Share link'}</button>` : ''}
+    </div>
     <p class="g-desc">${esc(g.desc)}</p>
     <div class="tags"><span class="tag">${svg('clock', 14)}${esc(when(g))}</span><span class="tag">${svg('globe', 14)}${esc(langBadge)}</span><span class="tag">${svg('euro', 14)}${esc(cost(g))}</span>${g.friendsOnly ? `<span class="badge-friend">${svg('heart', 12)}Friends only</span>` : ''}${nn ? `<span class="badge-new">${nn} new here</span>` : ''}</div>
   </section>`;
@@ -164,7 +207,7 @@ export function groupView(g) {
 
   const act = member
     ? `<section class="panel g-act" aria-labelledby="act-h">
-        <div class="act-head"><div><h2 id="act-h">Next meetup</h2><p class="big-date">${esc(fmt(s, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${g.time}</p><p class="muted">${g.duration} min · ${esc(g.place)}, ${esc(g.area)}</p></div>${g.host === myId ? "<span class=\"pill pill-going\">You're hosting</span>" : g.coHost === myId ? "<span class=\"pill pill-going\">Co-host</span>" : ''}</div>
+        <div class="act-head"><div><h2 id="act-h">Next meetup</h2><p class="big-date">${esc(fmt(s, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${g.time}</p><p class="muted">${g.duration} min · ${esc(formatLocation(g.place, g.area))}</p></div>${isHost ? "<span class=\"pill pill-going\">You're hosting</span>" : g.coHost === myId ? "<span class=\"pill pill-going\">Co-host</span>" : ''}</div>
         <div class="spot">${svg('pin', 18)}<span><strong>Meeting spot</strong><br>${esc(g.spot)}</span></div>
         <p class="q" id="rsvp-q">Are you coming this week?</p>
         <div class="seg seg-rsvp" role="group" aria-labelledby="rsvp-q"><button type="button" data-act="rsvp" data-id="${g.id}" data-val="going" data-key="rsvp-going" aria-pressed="${my === 'going'}">${svg('check', 16)}Going</button><button type="button" data-act="rsvp" data-id="${g.id}" data-val="skip" data-key="rsvp-skip" aria-pressed="${my === 'skip'}">Skip this week</button></div>
@@ -176,7 +219,7 @@ export function groupView(g) {
         ${isHostOrCoHost(g) ? `<div class="host-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-act="pause" data-id="${g.id}" data-key="pause-btn">${svg('clock', 14)}${isPaused(g) ? 'Resume group' : 'Pause for 2 weeks'}</button>
           <button type="button" class="btn btn-secondary btn-sm" data-act="toggle-host-notes" data-id="${g.id}">Edit icebreaker &amp; tips</button>
-          ${g.host === myId ? `<a class="btn btn-secondary btn-sm" href="#edit-group-${g.id}">${svg('edit', 14)}Edit group</a><button type="button" class="btn btn-secondary btn-sm" data-act="cohost" data-id="${g.id}">Set co-host</button><button type="button" class="btn btn-secondary btn-sm" data-act="transfer" data-id="${g.id}" data-key="transfer-btn">${svg('users', 14)}Transfer hosting</button>` : ''}
+          ${isHost ? `<a class="btn btn-secondary btn-sm" href="#edit-group-${g.id}">${svg('edit', 14)}Edit group</a><button type="button" class="btn btn-secondary btn-sm" data-act="cohost" data-id="${g.id}">Set co-host</button><button type="button" class="btn btn-secondary btn-sm" data-act="transfer" data-id="${g.id}" data-key="transfer-btn">${svg('users', 14)}Transfer hosting</button>${g.friendsOnly ? `<button type="button" class="btn btn-secondary btn-sm" data-act="rotate-invite" data-id="${g.id}">Reset invite link</button>` : ''}` : ''}
         </div>${hostEditForm}` : ''}
       </section>`
     : !signedIn
@@ -209,8 +252,8 @@ export function groupView(g) {
   const side = `<aside class="g-side">
     <section class="panel" aria-labelledby="det-h"><h2 id="det-h">Details</h2>
       <dl class="facts">
-        <dt>${svg('clock', 16)}When</dt><dd>${esc(when(g))}<small>${g.duration} minutes${g.weekly ? ', every week' : ''}</small></dd>
-        <dt>${svg('pin', 16)}Where</dt><dd>${esc(g.place)}<small>${esc(g.area)}, ${esc(g.city || 'Heidelberg')} · ${g.distKm.toFixed(1)} km from you</small></dd>
+        <dt>${svg('clock', 16)}When</dt><dd>${esc(when(g))}<small>${g.duration} minutes${g.weekly ? ', every week' : ''} · ${esc((g.timezone || 'Europe/Berlin').replace(/_/g, ' '))}</small></dd>
+        <dt>${svg('pin', 16)}Where</dt><dd>${esc(g.place)}<small>${esc(formatLocation(g.area, g.city || 'Heidelberg', g.country || 'Germany'))} · ${g.distKm.toFixed(1)} km from you</small></dd>
         <dt>${svg('globe', 16)}Language</dt><dd>${esc(langs(g))}<small>${esc(LANG_LEVELS[g.langLevel || 'all'])}</small></dd>
         <dt>${svg('euro', 16)}Cost</dt><dd>${esc(cost(g))}${g.cost ? '<small>Paid to the host on the day</small>' : ''}</dd>
         <dt>${svg('users', 16)}Size</dt><dd>Up to ${g.size} people</dd>
@@ -231,7 +274,12 @@ export function groupView(g) {
         const metLabel = signedIn && id !== myId && p.metCount > 0 ? `<span class="met-tag">Met ${p.metCount}×</span>` : '';
         const inactiveLabel = meta.inactive ? `<span class="inactive-tag">Away 3+ wks</span>` : '';
         const isBuddy = buddies.includes(id);
-        return `<li class="member"><button type="button" class="member-btn" data-act="profile" data-uid="${id}">${avatar(id)}<span class="member-text"><strong>${esc(p.name)}${p.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}${isFriend(id) ? '<span class="badge-friend">Friend</span>' : ''}${id === g.host ? '<span class="muted" style="font-weight:500;font-size:13px">· Host</span>' : id === g.coHost ? '<span class="muted" style="font-weight:500;font-size:13px">· Co-host</span>' : ''}${isBuddy ? '<span class="badge-new">Buddy</span>' : ''}</strong><span>${esc(p.since)}${p.interests.length ? ' · ' + esc(p.interests.join(', ')) : ''}</span></span>${metLabel}${streakLabel}${inactiveLabel}</button>${p.newHere && id !== myId ? '<span class="badge-new">New here</span>' : ''}${member && r === 'going' ? `<span class="pill pill-going">${svg('check', 12)}Going</span>` : ''}</li>`;
+        const kickControl = isHost && id !== g.host
+          ? (ui.kickConfirm === id
+              ? `<span class="kick-confirm"><button type="button" class="btn btn-sm danger-btn" data-act="kick-confirm" data-id="${g.id}" data-uid="${id}">Remove</button><button type="button" class="btn btn-sm btn-secondary" data-act="kick-cancel">Cancel</button></span>`
+              : `<button type="button" class="btn-link btn-kick" data-act="kick-ask" data-uid="${id}" aria-label="Remove ${esc(p.name)}">Remove</button>`)
+          : '';
+        return `<li class="member"><button type="button" class="member-btn" data-act="profile" data-uid="${id}">${avatar(id)}<span class="member-text"><strong>${esc(p.name)}${p.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}${isFriend(id) ? '<span class="badge-friend">Friend</span>' : ''}${id === g.host ? '<span class="muted" style="font-weight:500;font-size:13px">· Host</span>' : id === g.coHost ? '<span class="muted" style="font-weight:500;font-size:13px">· Co-host</span>' : ''}${isBuddy ? '<span class="badge-new">Buddy</span>' : ''}</strong><span>${esc(p.since)}${p.interests.length ? ' · ' + esc(p.interests.join(', ')) : ''}</span></span>${metLabel}${streakLabel}${inactiveLabel}</button>${p.newHere && id !== myId ? '<span class="badge-new">New here</span>' : ''}${member && r === 'going' ? `<span class="pill pill-going">${svg('check', 12)}Going</span>` : ''}${kickControl}</li>`;
       }).join('')}</ul>
     </section>
   </aside>`;
@@ -247,9 +295,21 @@ export function groupView(g) {
     ? `<div class="icebreaker-card"><div><strong>This week's icebreaker</strong><span>${esc(g.icebreaker)}</span></div><button type="button" class="btn btn-secondary btn-sm" data-act="answer-icebreaker" data-q="${esc(g.icebreaker)}">Answer in chat</button></div>`
     : '';
 
+  const pinnedMsg = member && g.pinnedMessageId ? g.chat.find(m => m.id === g.pinnedMessageId) : null;
+  const pinnedBanner = pinnedMsg
+    ? `<div class="pinned-msg-card">
+        <div class="pinned-msg-body">
+          <span class="pinned-msg-label">${svg('bookmark', 13)}Pinned by host · ${esc(person(pinnedMsg.from)?.name || '')}</span>
+          <span>${esc(pinnedMsg.plan ? `${pinnedMsg.plan.what} (${pinnedMsg.plan.when})` : pinnedMsg.text)}</span>
+        </div>
+        ${isHostOrCoHost(g) ? `<button type="button" class="btn btn-secondary btn-sm" data-act="msg-pin" data-id="${g.id}" data-mid="${pinnedMsg.id}">Unpin</button>` : ''}
+      </div>`
+    : '';
+
   const chat = member
     ? `<section class="panel g-chat" id="chat" aria-labelledby="chat-h">
         <div class="h-row"><h2 id="chat-h">Group chat</h2><span class="muted">Members only · live</span></div>
+        ${pinnedBanner}
         ${icebreakerHtml}
         <ol class="chat-list" id="chat-list" aria-label="Messages">${g.chat.map(m => msgHTML(m, g)).join('')}</ol>
         <form class="composer" id="chat-form" data-id="${g.id}" autocomplete="off"><label class="sr-only" for="chat-input">Message</label><input type="text" id="chat-input" name="text" maxlength="400" placeholder="Say hello or ask a question" data-key="chat-input" required><button class="btn btn-primary" type="submit" aria-label="Send message">${svg('send', 18)}</button></form>
@@ -259,12 +319,48 @@ export function groupView(g) {
       </section>`
     : `<section class="panel g-chat" id="chat" aria-labelledby="chat-h"><h2 id="chat-h">Group chat</h2>${previewChatHtml}<div class="locked">${svg('lock', 20)}<span>${signedIn ? 'Join to read the chat, see the exact meeting spot and say hello before your first meetup.' : 'Log in and join to read the chat, see the exact meeting spot and say hello before your first meetup.'}</span></div></section>`;
 
-  let leave = '';
-  if (member && g.host !== myId) {
-    leave = ui.leave
-      ? `<div class="g-leave"><div class="confirm" role="group" aria-labelledby="leave-q"><p id="leave-q">Leave ${esc(g.name)}? You can join again later if there is a free place.</p><button type="button" class="btn btn-primary btn-sm" data-act="leave-confirm" data-id="${g.id}" data-key="leave-yes">Leave group</button><button type="button" class="btn btn-secondary btn-sm" data-act="leave-cancel" data-key="leave-no">Stay</button></div></div>`
-      : `<div class="g-leave"><button type="button" class="btn-link" data-act="leave" data-key="leave">Leave group</button></div>`;
+  let footerActions = '';
+  if (isHost) {
+    footerActions = ui.deleteConfirm
+      ? `<div class="g-leave"><div class="confirm" role="group" aria-labelledby="del-q"><p id="del-q">Delete ${esc(g.name)}? This permanently removes the group and its chat.</p><button type="button" class="btn btn-sm danger-btn" data-act="delete-confirm" data-id="${g.id}" data-key="del-yes">${svg('trash', 14)}Delete group</button><button type="button" class="btn btn-secondary btn-sm" data-act="delete-cancel" data-key="del-no">Cancel</button></div></div>`
+      : `<div class="g-leave"><button type="button" class="btn-link danger-link" data-act="delete-ask" data-key="del-ask">${svg('trash', 14)}Delete group</button></div>`;
+  } else if (signedIn) {
+    const leavePart = member
+      ? (ui.leave
+          ? `<div class="confirm" role="group" aria-labelledby="leave-q"><p id="leave-q">Leave ${esc(g.name)}? You can join again later if there is a free place.</p><button type="button" class="btn btn-primary btn-sm" data-act="leave-confirm" data-id="${g.id}" data-key="leave-yes">Leave group</button><button type="button" class="btn btn-secondary btn-sm" data-act="leave-cancel" data-key="leave-no">Stay</button></div>`
+          : `<button type="button" class="btn-link" data-act="leave" data-key="leave">Leave group</button>`)
+      : '';
+    const reportPart = `<button type="button" class="btn-link muted" data-act="report-group" data-id="${g.id}">${svg('flag', 14)}Report group</button>`;
+    footerActions = `<div class="g-leave g-footer-actions">${leavePart}${reportPart}</div>`;
   }
 
-  return `<a class="back" href="#discover">${svg('back', 18)}All groups</a>${pauseBanner}<div class="group-layout">${head}${act}${side}${chat}${leave}</div>`;
+  return `<a class="back" href="#discover">${svg('back', 18)}All groups</a>${pauseBanner}<div class="group-layout">${head}${act}${side}${chat}${footerActions}</div>`;
+}
+
+export function invitePreviewView(invite) {
+  const g = invite.group;
+  const c = CATS[g.cat] || CATS.coffee;
+  const signedIn = Boolean(state.authenticated && state.me);
+  const full = g.membersCount >= g.size;
+  return `<a class="back" href="#discover">${svg('back', 18)}All groups</a>
+  <section class="panel auth-gate" style="--cat:${c.hue};max-width:620px;margin:24px auto">
+    <span class="cat-tile lg">${svg(g.cat, 28)}</span>
+    <span class="badge-friend">${svg('heart', 12)}Private invite from ${esc(g.hostName)}</span>
+    <h1 tabindex="-1">${esc(g.name)}</h1>
+    <p class="muted">${esc(g.desc)}</p>
+    <div class="tags" style="justify-content:center">
+      <span class="tag">${svg('clock', 14)}${esc(when(g))}</span>
+      <span class="tag">${svg('pin', 14)}${esc(formatLocation(g.place, g.area, g.city, g.country))}</span>
+      <span class="tag">${svg('euro', 14)}${esc(cost(g))}</span>
+      <span class="tag">${svg('users', 14)}${g.membersCount} of ${g.size} spots</span>
+    </div>
+    <div class="auth-actions">
+      ${signedIn
+        ? (full
+            ? '<span class="muted">This group is currently full.</span>'
+            : `<button type="button" class="btn btn-primary" data-act="join-invite" data-id="${esc(g.id)}" data-token="${esc(invite.token)}">Accept invite &amp; join</button>`)
+        : `<button type="button" class="btn btn-primary" data-act="signup">Sign up to join</button><button type="button" class="btn btn-secondary" data-act="login">Log in</button>`}
+      <a class="btn btn-secondary" href="#discover">Back to Discover</a>
+    </div>
+  </section>`;
 }

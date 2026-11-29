@@ -1,8 +1,10 @@
 import { clearAuthError, login, logout } from '../auth.js';
 import { api, connectEvents, disconnectEvents } from '../api.js';
+import { geocodePlace } from '../map.js';
 import {
   byId,
   fmt,
+  isBlocked,
   isFriend,
   isOnWaitlist,
   isPaused,
@@ -14,12 +16,15 @@ import {
   ui
 } from '../state.js';
 import {
+  browserAlertsEnabled,
   obDialog,
   openActivitySheet,
   openCohostSheet,
+  openDmSheet,
   openIntroSheet,
   openNotificationsSheet,
   openProfileSheet,
+  openReportSheet,
   openTransferSheet,
   renderActivitySheet,
   renderOnboarding,
@@ -27,7 +32,7 @@ import {
   toast
 } from '../sheets.js';
 
-export function bindClickEvents({ main, render, renderTopUtils, resetLastKey }) {
+export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, toggleTheme, onLiveUpdate }) {
   document.addEventListener('click', async e => {
     const t = e.target.closest('[data-act]');
     if (!t) return;
@@ -58,11 +63,120 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey }) 
         case 'pin': ui.pin = t.dataset.id; render(); break;
         case 'toggle-friends': ui.friendsOnly = !ui.friendsOnly; ui.pin = null; render(); break;
         case 'toggle-new-here': ui.newHereOnly = !ui.newHereOnly; ui.pin = null; render(); break;
-        case 'clear': ui.cat = 'all'; ui.lang = 'any'; ui.dist = 'any'; ui.friendsOnly = false; ui.newHereOnly = false; render(); break;
+        case 'clear': ui.cat = 'all'; ui.lang = 'any'; ui.country = 'any'; ui.dist = 'any'; ui.search = ''; ui.friendsOnly = false; ui.newHereOnly = false; render(); break;
         case 'start-with': ui.startCat = ui.cat !== 'all' ? ui.cat : null; break;
         case 'open-chat': ui.toChat = true; break;
         case 'profile': openProfileSheet(t.dataset.uid); break;
         case 'notifications': await openNotificationsSheet({ onRead: renderTopUtils }); break;
+        case 'toggle-theme':
+          toggleTheme?.();
+          renderTopUtils();
+          break;
+        case 'toggle-alerts': {
+          if (typeof Notification === 'undefined') {
+            toast('Browser alerts are not supported here.');
+            break;
+          }
+          if (browserAlertsEnabled()) {
+            localStorage.setItem('common-browser-alerts', 'off');
+            toast('Browser alerts paused.');
+          } else {
+            const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+            if (perm === 'granted') {
+              localStorage.setItem('common-browser-alerts', 'on');
+              toast('Browser alerts enabled.');
+            } else {
+              toast('Notification permission was denied in your browser.');
+            }
+          }
+          await openNotificationsSheet({ onRead: renderTopUtils });
+          break;
+        }
+        case 'copy-invite': {
+          if (!g) break;
+          const link = g.friendsOnly && g.inviteToken
+            ? `${location.origin}/g/${encodeURIComponent(g.id)}?invite=${encodeURIComponent(g.inviteToken)}`
+            : `${location.origin}/g/${encodeURIComponent(g.id)}`;
+          await navigator.clipboard?.writeText(link).catch(() => {});
+          toast(g.friendsOnly ? 'Private invite link copied.' : 'Share link copied.');
+          break;
+        }
+        case 'rotate-invite': {
+          if (!g) break;
+          mergeState(await api(`/api/groups/${encodeURIComponent(g.id)}/invite/rotate`, { method: 'POST' }));
+          render();
+          toast('Invite link reset. Previous invite links no longer work.');
+          break;
+        }
+        case 'join-invite': {
+          const gid = t.dataset.id;
+          const inviteToken = t.dataset.token;
+          const res = await api(`/api/groups/${encodeURIComponent(gid)}/join`, {
+            method: 'POST',
+            body: JSON.stringify({ inviteToken })
+          });
+          const showIntro = res.showIntro;
+          ui.pendingInvite = null;
+          mergeState(res);
+          location.hash = `group-${gid}`;
+          render();
+          const joined = byId(gid);
+          if (showIntro && joined) openIntroSheet(joined);
+          else toast('Invite accepted — welcome to the group!');
+          break;
+        }
+        case 'avatar-pick':
+          document.getElementById('p-avatar-file')?.click();
+          break;
+        case 'avatar-clear': {
+          const hidden = document.getElementById('p-avatar-url');
+          const preview = document.getElementById('p-avatar-preview');
+          if (hidden) hidden.value = '';
+          if (preview) preview.innerHTML = '<span class="av me lg" aria-hidden="true">You</span>';
+          toast('Photo cleared — click Save profile to apply.');
+          break;
+        }
+        case 'open-dm': {
+          const uid = t.dataset.uid;
+          if (!uid) break;
+          await openDmSheet(uid, { onRead: render });
+          break;
+        }
+        case 'msg-react': {
+          if (!g) break;
+          mergeState(await api(`/api/groups/${encodeURIComponent(g.id)}/messages/${encodeURIComponent(t.dataset.mid)}/react`, {
+            method: 'POST',
+            body: JSON.stringify({ emoji: t.dataset.emoji })
+          }));
+          render();
+          break;
+        }
+        case 'msg-pin': {
+          if (!g) break;
+          const mid = Number(t.dataset.mid);
+          const wasPinned = g.pinnedMessageId === mid;
+          mergeState(await api(`/api/groups/${encodeURIComponent(g.id)}/messages/${mid}/pin`, { method: 'POST' }));
+          render();
+          toast(wasPinned ? 'Message unpinned.' : 'Message pinned to the top of chat.');
+          break;
+        }
+        case 'msg-edit':
+          ui.editingMsgId = Number(t.dataset.mid);
+          render();
+          document.getElementById('msg-edit-input')?.focus();
+          break;
+        case 'msg-edit-cancel':
+          ui.editingMsgId = null;
+          render();
+          break;
+        case 'msg-delete': {
+          if (!g) break;
+          mergeState(await api(`/api/groups/${encodeURIComponent(g.id)}/messages/${encodeURIComponent(t.dataset.mid)}`, { method: 'DELETE' }));
+          if (ui.editingMsgId === Number(t.dataset.mid)) ui.editingMsgId = null;
+          render();
+          toast('Message deleted.');
+          break;
+        }
 
         case 'copy-cal': {
           const { fullHttp } = personalCalUrls();
@@ -94,8 +208,14 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey }) 
           const ob = document.getElementById('onboarding');
           const patch = {};
           if (step === 1) {
+            patch.country = ob?.querySelector('#ob-country')?.value;
             patch.city = ob?.querySelector('#ob-city')?.value;
             patch.area = ob?.querySelector('#ob-area')?.value;
+            const geo = await geocodePlace({ country: patch.country, city: patch.city, area: patch.area });
+            if (geo) {
+              patch.homeLat = geo.lat;
+              patch.homeLng = geo.lng;
+            }
           } else if (step === 2) {
             patch.interests = [...(ob?.querySelectorAll('input[name="interests"]:checked') || [])].map(el => el.value);
           } else if (step === 3) {
@@ -127,14 +247,13 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey }) 
         }
 
         case 'suggest-coffee': {
-          if (!g) break;
-          const target = person(t.dataset.uid);
-          ui.plan = true;
-          render();
-          const whatEl = document.getElementById('plan-what');
-          const whenEl = document.getElementById('plan-when');
-          if (whatEl) { whatEl.value = `Coffee catch-up with ${target?.name || 'group'}`; whatEl.focus(); }
-          if (whenEl) whenEl.value = 'This weekend';
+          const uid = t.dataset.uid;
+          if (!uid) break;
+          const target = person(uid);
+          await openDmSheet(uid, {
+            prefill: `Hey ${target?.name || ''}! Great meeting you — want to grab coffee sometime?`,
+            onRead: render
+          });
           break;
         }
 
@@ -288,6 +407,70 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey }) 
           break;
         }
 
+        case 'kick-ask':
+          ui.kickConfirm = t.dataset.uid;
+          render();
+          break;
+        case 'kick-cancel':
+          ui.kickConfirm = null;
+          render();
+          break;
+        case 'kick-confirm': {
+          if (!g) break;
+          const uid = t.dataset.uid;
+          const target = person(uid);
+          mergeState(await api(`/api/groups/${encodeURIComponent(g.id)}/kick`, { method: 'POST', body: JSON.stringify({ userId: uid }) }));
+          ui.kickConfirm = null;
+          render();
+          toast(`Removed ${target?.name || 'member'} from the group.`);
+          break;
+        }
+
+        case 'delete-ask':
+          ui.deleteConfirm = true;
+          render();
+          main.querySelector('[data-key="del-yes"]')?.focus();
+          break;
+        case 'delete-cancel':
+          ui.deleteConfirm = false;
+          render();
+          main.querySelector('[data-key="del-ask"]')?.focus();
+          break;
+        case 'delete-confirm': {
+          if (!g) break;
+          const name = g.name;
+          mergeState(await api(`/api/groups/${encodeURIComponent(g.id)}/delete`, { method: 'POST' }));
+          ui.deleteConfirm = false;
+          location.hash = 'discover';
+          render();
+          toast(`Deleted ${name}.`);
+          break;
+        }
+
+        case 'toggle-block': {
+          const uid = t.dataset.uid;
+          const target = person(uid);
+          mergeState(await api(`/api/blocks/${encodeURIComponent(uid)}/toggle`, { method: 'POST' }));
+          if (sheet.open && document.getElementById('sheet-title')?.textContent === 'Member profile') openProfileSheet(uid);
+          render();
+          toast(isBlocked(uid) ? `Blocked ${target?.name || 'user'}. Their chat messages are now hidden.` : `Unblocked ${target?.name || 'user'}.`);
+          break;
+        }
+
+        case 'report-user': {
+          const uid = t.dataset.uid;
+          const target = person(uid);
+          if (!target) break;
+          openReportSheet({ targetType: 'user', targetId: uid, targetLabel: target.name });
+          break;
+        }
+
+        case 'report-group': {
+          if (!g) break;
+          openReportSheet({ targetType: 'group', targetId: g.id, targetLabel: g.name });
+          break;
+        }
+
         case 'wish': {
           if (!state.authenticated) {
             sheet.close();
@@ -308,7 +491,7 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey }) 
           mergeState(await api('/api/reset', { method: 'POST' }));
           Object.assign(ui, { cat: 'all', lang: 'any', dist: 'any', sort: 'suggested', friendsOnly: false, newHereOnly: false, view: 'list', pin: null, leave: false, plan: false, editHostNotes: false });
           resetLastKey();
-          connectEvents(render);
+          connectEvents(onLiveUpdate || render);
           render();
           toast('Demo data reset.');
           break;

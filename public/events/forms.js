@@ -1,6 +1,8 @@
 import { api } from '../api.js';
-import { mergeState, ui } from '../state.js';
-import { sheet, toast } from '../sheets.js';
+import { currencyForCountry } from '../countries.js';
+import { geocodePlace, isDefaultHeidelbergCoords } from '../map.js';
+import { mergeState, profileLocationKey, state, ui } from '../state.js';
+import { renderDmSheet, sheet, toast } from '../sheets.js';
 import {
   formEditGroup,
   formGroup,
@@ -8,9 +10,48 @@ import {
   updatePreview
 } from '../views/forms.js';
 
+function resizeAvatarFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported image format'));
+      img.onload = () => {
+        const size = 160;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function bindFormEvents({ route, render }) {
-  document.addEventListener('change', e => {
+  document.addEventListener('change', async e => {
     const t = e.target;
+    if (t.id === 'p-avatar-file' && t.files?.[0]) {
+      try {
+        const dataUrl = await resizeAvatarFile(t.files[0]);
+        const hidden = document.getElementById('p-avatar-url');
+        const preview = document.getElementById('p-avatar-preview');
+        if (hidden) hidden.value = dataUrl;
+        if (preview) preview.innerHTML = `<img class="av av-img lg" src="${dataUrl}" alt="">`;
+        toast('Photo ready — click Save profile to apply.');
+      } catch (err) {
+        toast(err.message);
+      }
+      t.value = '';
+      return;
+    }
     if (t.dataset?.filter) {
       ui[t.dataset.filter] = t.value;
       ui.pin = null;
@@ -19,15 +60,29 @@ export function bindFormEvents({ route, render }) {
     }
     if (t.closest('#start-form')) {
       if (t.name === 'cost') document.getElementById('amount-wrap').hidden = t.value !== 'paid';
+      if (t.name === 'country') {
+        const curEl = document.getElementById('s-currency');
+        if (curEl) curEl.value = currencyForCountry(t.value);
+      }
       updatePreview();
     }
     if (t.closest('#edit-form')) {
       if (t.name === 'cost') document.getElementById('e-amount-wrap').hidden = t.value !== 'paid';
+      if (t.name === 'country') {
+        const curEl = document.getElementById('e-currency');
+        if (curEl) curEl.value = currencyForCountry(t.value);
+      }
       updateEditPreview(route().g);
     }
   });
 
   document.addEventListener('input', e => {
+    if (e.target.id === 'discover-search') {
+      ui.search = e.target.value;
+      ui.pin = null;
+      render();
+      return;
+    }
     if (e.target.closest('#start-form')) {
       if (e.target.setCustomValidity) e.target.setCustomValidity('');
       updatePreview();
@@ -48,6 +103,25 @@ export function bindFormEvents({ route, render }) {
         mergeState(await api(`/api/groups/${encodeURIComponent(f.dataset.id)}/messages`, { method: 'POST', body: JSON.stringify({ text }) }));
         render();
         document.getElementById('chat-input')?.focus({ preventScroll: true });
+      } else if (f.id === 'msg-edit-form') {
+        const text = f.elements.text.value.trim();
+        if (!text) return;
+        mergeState(await api(`/api/groups/${encodeURIComponent(f.dataset.id)}/messages/${encodeURIComponent(f.dataset.mid)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ text })
+        }));
+        ui.editingMsgId = null;
+        render();
+        toast('Message updated.');
+      } else if (f.id === 'dm-form') {
+        const uid = f.dataset.uid;
+        const text = f.elements.text.value.trim();
+        if (!text || !uid) return;
+        mergeState(await api(`/api/dms/${encodeURIComponent(uid)}`, { method: 'POST', body: JSON.stringify({ text }) }));
+        renderDmSheet(uid, '');
+        render();
+        const dmInp = document.getElementById('dm-input');
+        if (dmInp) { dmInp.value = ''; dmInp.focus({ preventScroll: true }); }
       } else if (f.id === 'intro-form') {
         const textEl = document.getElementById('intro-text');
         const text = textEl?.value.trim();
@@ -85,6 +159,10 @@ export function bindFormEvents({ route, render }) {
           d.reportValidity();
           return;
         }
+        if (!g.lat || !g.lng) {
+          const geo = await geocodePlace({ country: g.country, city: g.city, area: '' });
+          if (geo) { g.lat = geo.lat; g.lng = geo.lng; }
+        }
         const res = await api('/api/groups', { method: 'POST', body: JSON.stringify(g) });
         mergeState(res.state);
         location.hash = 'group-' + res.id;
@@ -100,15 +178,36 @@ export function bindFormEvents({ route, render }) {
         toast('Group updated.');
       } else if (f.id === 'profile-form') {
         const fd = new FormData(f);
+        const country = String(fd.get('country') || '').trim();
+        const city = String(fd.get('city') || '').trim();
+        const area = String(fd.get('area') || '').trim();
+        const locKey = profileLocationKey(country, city, area);
+        const prevKey = profileLocationKey(state.me?.country, state.me?.city, state.me?.area);
+        const staleDefault = isDefaultHeidelbergCoords(ui.profileLat, ui.profileLng)
+          && (country !== 'Germany' || city.toLowerCase() !== 'heidelberg');
+        let homeLat = ui.profileLat;
+        let homeLng = ui.profileLng;
+        if (ui.profileCoordsKey !== locKey && (locKey !== prevKey || staleDefault)) {
+          const geo = await geocodePlace({ country, city, area });
+          if (geo) {
+            homeLat = geo.lat;
+            homeLng = geo.lng;
+            ui.profileLat = geo.lat;
+            ui.profileLng = geo.lng;
+            ui.profileCoordsKey = locKey;
+          }
+        }
         mergeState(await api('/api/me', {
           method: 'PATCH',
           body: JSON.stringify({
             name: fd.get('name'),
             since: fd.get('since'),
-            city: fd.get('city'),
-            area: fd.get('area'),
-            homeLat: ui.profileLat,
-            homeLng: ui.profileLng,
+            country,
+            city,
+            area,
+            homeLat,
+            homeLng,
+            avatarUrl: String(fd.get('avatarUrl') ?? ''),
             intro: fd.get('intro'),
             interests: fd.getAll('interests'),
             languages: fd.getAll('languages'),
@@ -117,6 +216,19 @@ export function bindFormEvents({ route, render }) {
         }));
         render();
         toast('Profile updated. Suggestions refreshed.');
+      } else if (f.id === 'report-form') {
+        const fd = new FormData(f);
+        await api('/api/reports', {
+          method: 'POST',
+          body: JSON.stringify({
+            targetType: fd.get('targetType'),
+            targetId: fd.get('targetId'),
+            reason: fd.get('reason'),
+            details: fd.get('details')
+          })
+        });
+        sheet.close();
+        toast('Report submitted. Thank you for helping keep Common safe.');
       }
     } catch (err) {
       toast(err.message);

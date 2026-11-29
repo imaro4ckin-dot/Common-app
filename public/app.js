@@ -1,20 +1,25 @@
 import { svg } from './icons.js';
-import { AREAS, initDiscoverMap, initMiniMap, initLocationPicker } from './map.js';
+import { AREAS, initDiscoverMap, initMiniMap, initLocationPicker, isDefaultHeidelbergCoords } from './map.js';
 import { getAuthState, initAuth } from './auth.js';
 import { api, connectEvents, disconnectEvents } from './api.js';
 import {
   avatar,
   byId,
   esc,
+  getTotalUnread,
+  getTotalUnreadDms,
+  isMember,
   joinedGroups,
+  markGroupRead,
   mergeState,
+  profileLocationKey,
   state,
   ui,
   when
 } from './state.js';
-import { renderOnboarding, toast } from './sheets.js';
+import { browserAlertsEnabled, renderDmSheet, renderOnboarding, sheet, toast } from './sheets.js';
 import { discoverView, filtered } from './views/discover.js';
-import { groupView } from './views/group.js';
+import { groupView, invitePreviewView } from './views/group.js';
 import { editGroupView, startView, updateEditPreview, updatePreview } from './views/forms.js';
 import {
   calendarView,
@@ -36,12 +41,32 @@ const NAV = [
 
 const main = document.getElementById('main');
 let lastKey = '';
+let inviteFetchKey = '';
+
+function isDarkTheme() {
+  const explicit = document.documentElement.dataset.theme;
+  if (explicit === 'dark') return true;
+  if (explicit === 'light') return false;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches || false;
+}
+
+function toggleTheme() {
+  const next = isDarkTheme() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('common-theme', next); } catch {}
+}
 
 function route() {
-  const h = decodeURIComponent(location.hash.slice(1));
+  const raw = location.hash.slice(1);
+  const [pathPart, queryPart = ''] = raw.split('?');
+  const h = decodeURIComponent(pathPart);
+  const params = new URLSearchParams(queryPart);
   if (h.startsWith('group-')) {
-    const g = byId(h.slice(6));
+    const gid = h.slice(6);
+    const g = byId(gid);
     if (g) return { name: 'group', g };
+    const inviteToken = params.get('invite') || '';
+    if (inviteToken) return { name: 'invite', gid, inviteToken };
   }
   if (h.startsWith('edit-group-')) {
     const g = byId(h.slice(11));
@@ -54,9 +79,12 @@ function route() {
 function renderTopUtils() {
   const el = document.getElementById('top-utils');
   if (!el) return;
+  const dark = isDarkTheme();
+  const themeBtn = `<button type="button" class="notif-btn" data-act="toggle-theme" aria-label="Switch to ${dark ? 'light' : 'dark'} mode" title="Switch to ${dark ? 'light' : 'dark'} mode">${svg(dark ? 'sun' : 'moon', 18)}</button>`;
   if (state.authenticated && state.me) {
     const unread = (state.notifications || []).filter(n => !n.read).length;
     el.innerHTML = `
+      ${themeBtn}
       <button type="button" class="notif-btn" data-act="notifications" aria-label="Notifications${unread ? `, ${unread} unread` : ''}">
         ${svg('bell', 18)}${unread ? `<span class="notif-badge">${unread}</span>` : ''}
       </button>
@@ -66,6 +94,7 @@ function renderTopUtils() {
       <button type="button" class="btn btn-secondary btn-sm" data-act="logout">Log out</button>`;
   } else {
     el.innerHTML = `
+      ${themeBtn}
       <button type="button" class="btn btn-secondary btn-sm" data-act="login">Log in</button>
       <button type="button" class="btn btn-primary btn-sm" data-act="signup">Sign up</button>`;
   }
@@ -74,7 +103,22 @@ function renderTopUtils() {
 function render() {
   const authState = getAuthState();
   const r = route();
-  const key = r.name + (r.g ? r.g.id : '') + (state.authenticated ? ':in' : ':out');
+  if (r.name === 'invite') {
+    const reqKey = `${r.gid}:${r.inviteToken}`;
+    if (ui.pendingInvite?.key !== reqKey && inviteFetchKey !== reqKey) {
+      inviteFetchKey = reqKey;
+      api(`/api/groups/${encodeURIComponent(r.gid)}/invite?token=${encodeURIComponent(r.inviteToken)}`)
+        .then(res => {
+          ui.pendingInvite = { key: reqKey, token: r.inviteToken, group: res.group };
+          render();
+        })
+        .catch(() => {
+          ui.pendingInvite = { key: reqKey, error: 'This invite link is invalid or has been reset.' };
+          render();
+        });
+    }
+  }
+  const key = r.name + (r.g ? r.g.id : r.gid || '') + (state.authenticated ? ':in' : ':out');
   const changed = key !== lastKey;
   if (changed) {
     ui.leave = false;
@@ -82,16 +126,30 @@ function render() {
     ui.editHostNotes = false;
     ui.deleteConfirm = false;
     ui.kickConfirm = null;
+    ui.editingMsgId = null;
+  }
+
+  if (r.name === 'group' && r.g && state.authenticated && isMember(r.g)) {
+    markGroupRead(r.g);
   }
 
   const active = document.activeElement;
   const focusKey = !changed && active && active.dataset ? active.dataset.key : null;
+  const savedSelStart = focusKey === 'f-search' && active ? active.selectionStart : null;
   const n = state.authenticated ? joinedGroups().length : 0;
-  const navTab = r.name === 'group' || r.name === 'edit-group' ? 'discover' : r.name;
+  const totalUnread = state.authenticated ? getTotalUnread() : 0;
+  const totalUnreadDms = state.authenticated ? getTotalUnreadDms() : 0;
+  const navTab = r.name === 'group' || r.name === 'edit-group' || r.name === 'invite' ? 'discover' : r.name;
 
-  document.getElementById('nav').innerHTML = NAV.map(([id, icon, long, short]) =>
-    `<a href="#${id}" class="${id === 'start-group' ? 'nav-start' : ''}"${id === navTab ? ' aria-current="page"' : ''}>${svg(icon, 18)}<span class="lbl-long">${long}</span><span class="lbl-short">${short}</span>${id === 'my-groups' && n ? `<span class="nav-count" aria-label="${n} joined">${n}</span>` : ''}</a>`
-  ).join('');
+  document.getElementById('nav').innerHTML = NAV.map(([id, icon, long, short]) => {
+    const countBadge = id === 'my-groups' && n ? `<span class="nav-count" aria-label="${n} joined">${n}</span>` : '';
+    const unreadBadge = id === 'my-groups' && totalUnread
+      ? `<span class="unread-badge nav-unread" aria-label="${totalUnread} unread messages">${totalUnread}</span>`
+      : id === 'people' && totalUnreadDms
+        ? `<span class="unread-badge nav-unread" aria-label="${totalUnreadDms} unread direct messages">${totalUnreadDms}</span>`
+        : '';
+    return `<a href="#${id}" class="${id === 'start-group' ? 'nav-start' : ''}"${id === navTab ? ' aria-current="page"' : ''}>${svg(icon, 18)}<span class="lbl-long">${long}</span><span class="lbl-short">${short}</span>${countBadge}${unreadBadge}</a>`;
+  }).join('');
   renderTopUtils();
 
   const resetBtn = document.querySelector('[data-act="reset"]');
@@ -102,22 +160,28 @@ function render() {
     : '';
 
   const needsAuth = ['my-groups', 'people', 'calendar', 'profile', 'start-group', 'edit-group'].includes(r.name);
-  const viewHtml = needsAuth && (!state.authenticated || !state.me)
-    ? signInRequiredView(r.name)
-    : r.name === 'group' ? groupView(r.g)
-      : r.name === 'edit-group' ? editGroupView(r.g)
-      : r.name === 'my-groups' ? myGroupsView()
-      : r.name === 'people' ? peopleView()
-      : r.name === 'calendar' ? calendarView()
-      : r.name === 'profile' ? profileView()
-      : r.name === 'start-group' ? startView()
-      : discoverView();
+  const viewHtml = r.name === 'invite'
+    ? (ui.pendingInvite?.group
+        ? invitePreviewView(ui.pendingInvite)
+        : ui.pendingInvite?.error
+          ? `<section class="panel auth-gate"><h1>Invite unavailable</h1><p class="muted">${esc(ui.pendingInvite.error)}</p><a class="btn btn-primary" href="#discover">Back to Discover</a></section>`
+          : '<section class="panel auth-gate"><p class="muted">Checking invite…</p></section>')
+    : needsAuth && (!state.authenticated || !state.me)
+      ? signInRequiredView(r.name)
+      : r.name === 'group' ? groupView(r.g)
+        : r.name === 'edit-group' ? editGroupView(r.g)
+        : r.name === 'my-groups' ? myGroupsView()
+        : r.name === 'people' ? peopleView()
+        : r.name === 'calendar' ? calendarView()
+        : r.name === 'profile' ? profileView()
+        : r.name === 'start-group' ? startView()
+        : discoverView();
 
   main.innerHTML = authBanner + viewHtml;
 
   document.title = r.name === 'group' ? `${r.g.name} · Common` : 'Common';
-  if (r.name === 'start-group' && state.authenticated && changed) updatePreview();
-  if (r.name === 'edit-group' && state.authenticated && changed) updateEditPreview(r.g);
+  if (r.name === 'start-group' && state.authenticated) updatePreview();
+  if (r.name === 'edit-group' && state.authenticated) updateEditPreview(r.g);
 
   const chatList = document.getElementById('chat-list');
   if (chatList) chatList.scrollTop = chatList.scrollHeight;
@@ -133,7 +197,12 @@ function render() {
     ui.toChat = false;
   } else if (focusKey) {
     const el = main.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
-    if (el) el.focus({ preventScroll: true });
+    if (el) {
+      el.focus({ preventScroll: true });
+      if (savedSelStart !== null && typeof el.setSelectionRange === 'function') {
+        el.setSelectionRange(savedSelStart, savedSelStart);
+      }
+    }
   }
   lastKey = key;
 
@@ -149,69 +218,142 @@ function render() {
     });
   } else if (r.name === 'group' && r.g) {
     initMiniMap(r.g, youCoords);
-  } else if (r.name === 'start-group' && state.authenticated && changed) {
-    const src = ui.spinoffFrom ? byId(ui.spinoffFrom) : null;
-    ui.startLat = src?.lat || null;
-    ui.startLng = src?.lng || null;
-    ui.spinoffFrom = null;
+  } else if (r.name === 'start-group' && state.authenticated) {
+    if (changed) {
+      const src = ui.spinoffFrom ? byId(ui.spinoffFrom) : null;
+      ui.startLat = src?.lat || null;
+      ui.startLng = src?.lng || null;
+      ui.spinoffFrom = null;
+    }
     initLocationPicker('s-loc-map', {
       lat: ui.startLat || youCoords[0],
       lng: ui.startLng || youCoords[1],
       globalSearch: true,
-      onLocation: (lat, lng, _name, city) => {
+      countrySelectId: 's-country',
+      cityInputId: 's-city',
+      geoBtnId: 's-loc-geo',
+      onGeoError: toast,
+      onLocation: (lat, lng, _name, city, country, meta) => {
         ui.startLat = lat;
         ui.startLng = lng;
         const latEl = document.getElementById('s-lat');
         const lngEl = document.getElementById('s-lng');
         const cityEl = document.getElementById('s-city');
+        const countryEl = document.getElementById('s-country');
         if (latEl) latEl.value = lat;
         if (lngEl) lngEl.value = lng;
-        if (city && cityEl) cityEl.value = city;
+        if (meta?.source === 'search') {
+          if (city && cityEl) cityEl.value = city;
+          if (country && countryEl) countryEl.value = country;
+        }
+        updatePreview();
       }
     });
-  } else if (r.name === 'edit-group' && state.authenticated && changed) {
-    ui.editLat = r.g.lat;
-    ui.editLng = r.g.lng;
+  } else if (r.name === 'edit-group' && state.authenticated) {
+    if (changed) {
+      ui.editLat = r.g.lat;
+      ui.editLng = r.g.lng;
+    }
     initLocationPicker('e-loc-map', {
-      lat: r.g.lat,
-      lng: r.g.lng,
-      onLocation: (lat, lng) => {
+      lat: ui.editLat || r.g.lat,
+      lng: ui.editLng || r.g.lng,
+      globalSearch: true,
+      searchInputId: 'e-loc-search',
+      searchBtnId: 'e-loc-btn',
+      resultsListId: 'e-loc-results',
+      countrySelectId: 'e-country',
+      cityInputId: 'e-city',
+      onLocation: (lat, lng, _name, city, country, meta) => {
         ui.editLat = lat;
         ui.editLng = lng;
         const latEl = document.getElementById('e-lat');
         const lngEl = document.getElementById('e-lng');
+        const cityEl = document.getElementById('e-city');
+        const countryEl = document.getElementById('e-country');
         if (latEl) latEl.value = lat;
         if (lngEl) lngEl.value = lng;
+        if (meta?.source === 'search') {
+          if (city && cityEl) cityEl.value = city;
+          if (country && countryEl) countryEl.value = country;
+        }
         updateEditPreview(r.g);
       }
     });
-  } else if (r.name === 'profile' && state.authenticated && changed) {
+  } else if (r.name === 'profile' && state.authenticated) {
     ui.profileLat = youCoords[0];
     ui.profileLng = youCoords[1];
+    const needsAutoSync = isDefaultHeidelbergCoords(youCoords[0], youCoords[1])
+      && ((state.me.country || 'Germany') !== 'Germany' || (state.me.city || 'Heidelberg').toLowerCase() !== 'heidelberg');
+    ui.profileCoordsKey = needsAutoSync ? '' : profileLocationKey(state.me.country, state.me.city, state.me.area);
     initLocationPicker('p-loc-map', {
       lat: youCoords[0],
       lng: youCoords[1],
       globalSearch: true,
       searchInputId: 'p-loc-search',
       searchBtnId: 'p-loc-btn',
+      geoBtnId: 'p-loc-geo',
+      onGeoError: toast,
       resultsListId: 'p-loc-results',
-      onLocation: (lat, lng, name, city) => {
+      countrySelectId: 'p-country',
+      cityInputId: 'p-city',
+      areaInputId: 'p-area',
+      autoSyncOnMount: needsAutoSync,
+      onLocation: (lat, lng, name, city, country, meta) => {
         ui.profileLat = lat;
         ui.profileLng = lng;
+        const countryEl = document.getElementById('p-country');
         const cityEl = document.getElementById('p-city');
         const areaEl = document.getElementById('p-area');
-        if (city && cityEl) cityEl.value = city;
-        if (name && areaEl) areaEl.value = name;
+        if (meta?.source === 'search') {
+          if (country && countryEl) countryEl.value = country;
+          if (city && cityEl) cityEl.value = city;
+          if (areaEl && (name || city)) areaEl.value = name;
+        }
+        if (meta?.source && meta.source !== 'init') {
+          ui.profileCoordsKey = profileLocationKey(countryEl?.value, cityEl?.value, areaEl?.value);
+        }
       }
     });
   }
+}
+
+function handleLiveUpdate(res) {
+  const prevChatUnread = getTotalUnread();
+  const prevDmUnread = getTotalUnreadDms();
+  const prevNotifUnread = (state.notifications || []).filter(n => !n.read).length;
+  mergeState(res);
+  if (document.hidden && browserAlertsEnabled()) {
+    const nextChatUnread = getTotalUnread();
+    const nextDmUnread = getTotalUnreadDms();
+    const nextNotifUnread = (state.notifications || []).filter(n => !n.read).length;
+    let body = '';
+    if (nextDmUnread > prevDmUnread) body = 'You received a new private message.';
+    else if (nextChatUnread > prevChatUnread) body = 'New message in one of your meetup groups.';
+    else if (nextNotifUnread > prevNotifUnread) body = state.notifications.find(n => !n.read)?.title || 'New update on Common.';
+    if (body) {
+      try {
+        const n = new Notification('Common', { body, icon: '/icon.svg' });
+        n.onclick = () => { window.focus(); n.close(); };
+      } catch {}
+    }
+  }
+  if (sheet.open && ui.activeDmUid) {
+    const activeUid = ui.activeDmUid;
+    renderDmSheet(activeUid);
+    if (!document.hidden && (state.dms?.[activeUid]?.unread || 0) > 0) {
+      api(`/api/dms/${encodeURIComponent(activeUid)}/read`, { method: 'POST' })
+        .then(updated => { mergeState(updated); render(); })
+        .catch(() => {});
+    }
+  }
+  render();
 }
 
 async function loadState() {
   const res = await api('/api/state');
   mergeState(res);
   if (state.authenticated && state.me) {
-    connectEvents(render);
+    connectEvents(handleLiveUpdate);
     if (state.me.interests.length === 0 && state.me.availability.length === 0) {
       ui.onboarding = 1;
       renderOnboarding();
@@ -222,7 +364,7 @@ async function loadState() {
   render();
 }
 
-bindClickEvents({ main, render, renderTopUtils, resetLastKey: () => { lastKey = ''; } });
+bindClickEvents({ main, render, renderTopUtils, resetLastKey: () => { lastKey = ''; }, toggleTheme, onLiveUpdate: handleLiveUpdate });
 bindFormEvents({ route, render });
 window.addEventListener('hashchange', render);
 

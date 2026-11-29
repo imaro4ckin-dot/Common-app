@@ -605,3 +605,301 @@ test('host group management: edit full details, remove member, delete group, and
     db.close();
   }
 });
+
+test('global countries & safety: any country on profile/groups, blocking hides chat messages, and reports persist', async () => {
+  const db = createDb(':memory:');
+  const tokens = linkSeededUsersToAuth0(db);
+  tokens['tok-tokyo'] = {
+    sub: 'auth0|tokyo-user',
+    name: 'Kenji',
+    email: 'kenji@example.com',
+    emailVerified: true
+  };
+  const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens) });
+  try {
+    // 1. User selects any country (Japan / Tokyo) via ISO code or full name
+    const profRes = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/me',
+      token: 'tok-tokyo',
+      body: { country: 'JP', city: 'Tokyo', area: 'Shibuya', homeLat: 35.6595, homeLng: 139.7004, languages: ['English', 'Japanese'] }
+    });
+    assert.equal(profRes.status, 200);
+    assert.equal(profRes.data.me.country, 'Japan');
+    assert.equal(profRes.data.me.city, 'Tokyo');
+    assert.deepEqual(profRes.data.me.languages, ['English', 'Japanese']);
+
+    // Leaving optional neighbourhood blank when changing city falls back to the new city
+    const blankAreaRes = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/me',
+      token: 'tok-tokyo',
+      body: { country: 'Russia', city: 'Moscow', area: '', homeLat: 55.7558, homeLng: 37.6173 }
+    });
+    assert.equal(blankAreaRes.status, 200);
+    assert.equal(blankAreaRes.data.me.country, 'Russia');
+    assert.equal(blankAreaRes.data.me.city, 'Moscow');
+    assert.equal(blankAreaRes.data.me.area, 'Moscow');
+
+    // Restore Tokyo profile for subsequent group creation
+    await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/me',
+      token: 'tok-tokyo',
+      body: { country: 'Japan', city: 'Tokyo', area: 'Shibuya', homeLat: 35.6595, homeLng: 139.7004 }
+    });
+
+    // 2. User creates a group in Japan and edits its country to Portugal
+    const grpRes = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups',
+      token: 'tok-tokyo',
+      body: {
+        name: 'Yoyogi Park Run',
+        cat: 'running',
+        date: '2026-12-05',
+        time: '09:00',
+        place: 'Yoyogi Park',
+        area: 'Shibuya',
+        city: 'Tokyo',
+        country: 'Japan',
+        lat: 35.6717,
+        lng: 139.6949,
+        lang: ['English', 'Japanese']
+      }
+    });
+    assert.equal(grpRes.status, 201);
+    const created = grpRes.data.state.groups.find(g => g.id === grpRes.data.id);
+    assert.equal(created.country, 'Japan');
+    assert.equal(created.city, 'Tokyo');
+
+    // Public state exposes country on international groups
+    const pubState = await invokeApp(app, { url: '/api/state' });
+    assert.equal(pubState.data.groups.find(g => g.id === grpRes.data.id).country, 'Japan');
+
+    // ICS location includes country
+    const icsRes = await invokeApp(app, { url: `/api/groups/${encodeURIComponent(grpRes.data.id)}/calendar.ics` });
+    assert.equal(icsRes.status, 200);
+    assert.match(icsRes.text, /LOCATION:Yoyogi Park\\, Shibuya\\, Tokyo\\, Japan/);
+
+    // 3. Blocking a user removes friendship and hides their chat messages
+    await invokeApp(app, { method: 'POST', url: '/api/groups/run/messages', token: 'tok-kofi', body: { text: 'Message from Kofi' } });
+    const beforeBlock = await invokeApp(app, { url: '/api/state', token: 'tok-me' });
+    assert.ok(beforeBlock.data.groups.find(g => g.id === 'run').chat.some(m => m.from === 'kofi'));
+
+    const blockRes = await invokeApp(app, { method: 'POST', url: '/api/blocks/kofi/toggle', token: 'tok-me' });
+    assert.equal(blockRes.status, 200);
+    assert.ok(blockRes.data.blocked.includes('kofi'));
+    assert.equal(blockRes.data.friends.includes('kofi'), false);
+    assert.equal(blockRes.data.groups.find(g => g.id === 'run').chat.some(m => m.from === 'kofi'), false);
+
+    // Unblocking restores visibility
+    const unblockRes = await invokeApp(app, { method: 'POST', url: '/api/blocks/kofi/toggle', token: 'tok-me' });
+    assert.equal(unblockRes.status, 200);
+    assert.equal(unblockRes.data.blocked.includes('kofi'), false);
+    assert.ok(unblockRes.data.groups.find(g => g.id === 'run').chat.some(m => m.from === 'kofi'));
+
+    // 4. Safety reports validate inputs and persist to SQLite
+    const badSelfReport = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/reports',
+      token: 'tok-me',
+      body: { targetType: 'user', targetId: 'me', reason: 'Test' }
+    });
+    assert.equal(badSelfReport.status, 400);
+
+    const repRes = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/reports',
+      token: 'tok-me',
+      body: { targetType: 'group', targetId: 'run', reason: 'Spam, ads, or solicitation', details: 'Promotional link' }
+    });
+    assert.equal(repRes.status, 201);
+    assert.equal(repRes.data.ok, true);
+    const savedRep = db.prepare('SELECT * FROM reports WHERE id = ?').get(repRes.data.id);
+    assert.equal(savedRep.target_type, 'group');
+    assert.equal(savedRep.target_id, 'run');
+  } finally {
+    app.closeSse();
+    db.close();
+  }
+});
+
+test('currency, timezone, avatars, invite links, chat polish, DMs, and PWA assets', async () => {
+  const db = createDb(':memory:');
+  const tokens = linkSeededUsersToAuth0(db);
+  tokens['tok-guest'] = {
+    sub: 'auth0|invited-guest',
+    name: 'Mina',
+    email: 'mina@example.com',
+    emailVerified: true,
+    picture: 'https://cdn.example.com/mina.jpg'
+  };
+  const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens) });
+  try {
+    // 1. International seeded groups have local currencies & timezones
+    const pub = await invokeApp(app, { url: '/api/state' });
+    const tokyoSeed = pub.data.groups.find(g => g.id === 'tokyo-photo');
+    assert.ok(tokyoSeed);
+    assert.equal(tokyoSeed.country, 'Japan');
+    assert.equal(tokyoSeed.currency, 'JPY');
+    assert.equal(tokyoSeed.timezone, 'Asia/Tokyo');
+    assert.equal(tokyoSeed.cost, 500);
+
+    const tokyoIcs = await invokeApp(app, { url: '/api/groups/tokyo-photo/calendar.ics' });
+    assert.equal(tokyoIcs.status, 200);
+    assert.match(tokyoIcs.text, /DTSTART;TZID=Asia\/Tokyo:/);
+    assert.match(tokyoIcs.text, /Cost: JPY 500 per meetup/);
+
+    // 2. Auth0 picture auto-imports as avatarUrl; PATCH /api/me validates avatars
+    const guestState = await invokeApp(app, { url: '/api/state', token: 'tok-guest' });
+    assert.equal(guestState.data.me.avatarUrl, 'https://cdn.example.com/mina.jpg');
+
+    const badAvatar = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/me',
+      token: 'tok-guest',
+      body: { avatarUrl: 'javascript:alert(1)' }
+    });
+    assert.equal(badAvatar.status, 400);
+
+    const clearAvatar = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/me',
+      token: 'tok-guest',
+      body: { avatarUrl: '' }
+    });
+    assert.equal(clearAvatar.status, 200);
+    assert.equal(clearAvatar.data.me.avatarUrl, '');
+
+    // 3. Shareable OG page (/g/:id) & Friends-only invite link join + rotation
+    const ogPublic = await invokeApp(app, { url: '/g/tokyo-photo' });
+    assert.equal(ogPublic.status, 200);
+    assert.match(ogPublic.text, /og:title.*Shibuya Dusk Photo Walk/);
+
+    // Friends-only 'boulder' hides title without invite token
+    const ogPrivateNoToken = await invokeApp(app, { url: '/g/boulder' });
+    assert.equal(ogPrivateNoToken.status, 200);
+    assert.equal(ogPrivateNoToken.text.includes('Bergheim Friends Coffee'), false);
+
+    const priyaState = await invokeApp(app, { url: '/api/state', token: 'tok-priya' });
+    const boulderToken = priyaState.data.groups.find(g => g.id === 'boulder').inviteToken;
+    assert.ok(boulderToken);
+
+    const previewRes = await invokeApp(app, { url: `/api/groups/boulder/invite?token=${encodeURIComponent(boulderToken)}` });
+    assert.equal(previewRes.status, 200);
+    assert.equal(previewRes.data.group.name, 'Bergheim Friends Coffee');
+
+    // Guest cannot join friends-only group without token, CAN join with valid inviteToken
+    const deniedJoin = await invokeApp(app, { method: 'POST', url: '/api/groups/boulder/join', token: 'tok-guest', body: {} });
+    assert.equal(deniedJoin.status, 403);
+
+    const invitedJoin = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/boulder/join',
+      token: 'tok-guest',
+      body: { inviteToken: boulderToken }
+    });
+    assert.equal(invitedJoin.status, 200);
+    assert.ok(invitedJoin.data.groups.find(g => g.id === 'boulder').members.includes(guestState.data.me.id));
+
+    // Rotating invite invalidates the old token
+    const rotRes = await invokeApp(app, { method: 'POST', url: '/api/groups/boulder/invite/rotate', token: 'tok-priya' });
+    assert.equal(rotRes.status, 200);
+    const oldPreview = await invokeApp(app, { url: `/api/groups/boulder/invite?token=${encodeURIComponent(boulderToken)}` });
+    assert.equal(oldPreview.status, 403);
+
+    // 4. Chat polish: react, edit, pin, delete
+    const postMsg = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/run/messages',
+      token: 'tok-me',
+      body: { text: 'Bringing snacks!' }
+    });
+    const runChat = postMsg.data.groups.find(g => g.id === 'run').chat;
+    const msgId = runChat[runChat.length - 1].id;
+
+    // React toggle
+    const reactOn = await invokeApp(app, {
+      method: 'POST',
+      url: `/api/groups/run/messages/${msgId}/react`,
+      token: 'tok-lena',
+      body: { emoji: '👍' }
+    });
+    assert.equal(reactOn.status, 200);
+    assert.deepEqual(reactOn.data.groups.find(g => g.id === 'run').chat.find(m => m.id === msgId).reactions['👍'], ['lena']);
+
+    // Author can edit; non-author cannot
+    const badEdit = await invokeApp(app, {
+      method: 'PATCH',
+      url: `/api/groups/run/messages/${msgId}`,
+      token: 'tok-lena',
+      body: { text: 'Hacked' }
+    });
+    assert.equal(badEdit.status, 403);
+
+    const goodEdit = await invokeApp(app, {
+      method: 'PATCH',
+      url: `/api/groups/run/messages/${msgId}`,
+      token: 'tok-me',
+      body: { text: 'Bringing bananas and water!' }
+    });
+    assert.equal(goodEdit.status, 200);
+    const editedMsg = goodEdit.data.groups.find(g => g.id === 'run').chat.find(m => m.id === msgId);
+    assert.equal(editedMsg.text, 'Bringing bananas and water!');
+    assert.ok(editedMsg.editedAt);
+
+    // Host pins message; non-host cannot
+    const badPin = await invokeApp(app, { method: 'POST', url: `/api/groups/run/messages/${msgId}/pin`, token: 'tok-me' });
+    assert.equal(badPin.status, 403);
+
+    const goodPin = await invokeApp(app, { method: 'POST', url: `/api/groups/run/messages/${msgId}/pin`, token: 'tok-lena' });
+    assert.equal(goodPin.status, 200);
+    assert.equal(goodPin.data.groups.find(g => g.id === 'run').pinnedMessageId, msgId);
+
+    // Deleting pinned message removes it and clears pinnedMessageId
+    const delMsg = await invokeApp(app, { method: 'DELETE', url: `/api/groups/run/messages/${msgId}`, token: 'tok-me' });
+    assert.equal(delMsg.status, 200);
+    const runAfterDel = delMsg.data.groups.find(g => g.id === 'run');
+    assert.equal(runAfterDel.pinnedMessageId, null);
+    assert.equal(runAfterDel.chat.some(m => m.id === msgId), false);
+
+    // 5. 1-to-1 Direct Messages between friends/groupmates, read receipts & stranger/block protection
+    const dmRes = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/dms/kofi',
+      token: 'tok-me',
+      body: { text: 'Coffee after Tuesday run?' }
+    });
+    assert.equal(dmRes.status, 201);
+    assert.equal(dmRes.data.dms.kofi.messages.length, 1);
+
+    const kofiState = await invokeApp(app, { url: '/api/state', token: 'tok-kofi' });
+    assert.equal(kofiState.data.dms.me.unread, 1);
+
+    const readRes = await invokeApp(app, { method: 'POST', url: '/api/dms/me/read', token: 'tok-kofi' });
+    assert.equal(readRes.status, 200);
+    assert.equal(readRes.data.dms.me.unread, 0);
+
+    // Stranger (claire in London, not friend & no shared group) cannot be DMed
+    const strangerDm = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/dms/claire',
+      token: 'tok-me',
+      body: { text: 'Hi stranger' }
+    });
+    assert.equal(strangerDm.status, 403);
+
+    // 6. PWA manifest & icon served with proper MIME types
+    const manifestRes = await invokeApp(app, { url: '/manifest.webmanifest' });
+    assert.equal(manifestRes.status, 200);
+    assert.match(manifestRes.headers['Content-Type'], /application\/manifest\+json/);
+
+    const iconRes = await invokeApp(app, { url: '/icon.svg' });
+    assert.equal(iconRes.status, 200);
+    assert.match(iconRes.headers['Content-Type'], /image\/svg\+xml/);
+  } finally {
+    app.closeSse();
+    db.close();
+  }
+});

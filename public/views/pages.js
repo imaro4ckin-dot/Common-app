@@ -1,5 +1,4 @@
 import { CATS, svg } from '../icons.js';
-import { AREAS } from '../map.js';
 import { getAuthState } from '../auth.js';
 import { isDatePaused, ymd } from '../schedule.js';
 import {
@@ -7,9 +6,14 @@ import {
   LANGS,
   avatar,
   calLinks,
+  countryOptionsHTML,
   dateBlock,
   esc,
   fmt,
+  formatLocation,
+  getUnreadCount,
+  getUnreadDmsFrom,
+  isBlocked,
   isMember,
   isOnWaitlist,
   joinedGroups,
@@ -29,15 +33,16 @@ export function myGroupsView() {
     const s = nextSession(g);
     const goers = g.members.filter(id => g.rsvp[id] === 'going');
     const host = person(g.host);
+    const unread = getUnreadCount(g);
     return `<article class="panel hub-card" style="--cat:${CATS[g.cat].hue}">
       ${dateBlock(s)}
       <div class="hub-main">
         <h2><a href="#group-${g.id}">${esc(g.name)}</a></h2>
-        <p class="muted">${fmt(s, { weekday: 'long' })} · ${g.time} · ${esc(g.place)}, ${esc(g.area)}</p>
+        <p class="muted">${fmt(s, { weekday: 'long' })} · ${g.time} · ${esc(formatLocation(g.place, g.area))}</p>
         <div class="spot">${svg('pin', 18)}<span>${esc(g.spot)}<br><span class="muted">${g.host === state.me.id ? 'Your note for members' : esc(host.name) + ', host'}</span></span></div>
         <div class="hub-row">${rsvpSeg(g, true)}<span class="going-line"><span class="stack">${goers.slice(0, 5).map(id => avatar(id)).join('')}</span>${goers.length} going</span></div>
       </div>
-      <div class="hub-actions"><a class="btn btn-secondary btn-sm" href="#group-${g.id}" data-act="open-chat">${svg('chat', 16)}Open chat</a><a class="btn btn-secondary btn-sm" href="#group-${g.id}">Group page</a></div>
+      <div class="hub-actions"><a class="btn btn-secondary btn-sm" href="#group-${g.id}" data-act="open-chat">${svg('chat', 16)}Open chat${unread ? `<span class="unread-badge" aria-label="${unread} unread">${unread}</span>` : ''}</a><a class="btn btn-secondary btn-sm" href="#group-${g.id}">Group page</a></div>
     </article>`;
   }).join('');
 
@@ -105,21 +110,35 @@ export function profileView() {
   const authUser = getAuthState().user;
   const allInterestLabels = Object.values(CATS).map(c => c.label);
   const friendList = state.friends.map(id => person(id)).filter(Boolean);
+  const blockedList = (state.blocked || []).map(id => person(id)).filter(Boolean);
+  const areaVal = me.area && me.area.toLowerCase() !== (me.city || '').toLowerCase() ? me.area : '';
 
   return `<div class="page-head"><h1 tabindex="-1">Your profile</h1><p class="lead">Used to personalise group suggestions and help others get to know you before you meet.</p></div>
   <div class="profile-layout">
     <form id="profile-form">
       <fieldset><legend>About you</legend>
+        <div class="field">
+          <span class="label">Profile photo</span>
+          <div class="avatar-editor">
+            <span id="p-avatar-preview">${avatar(me.id, 'lg')}</span>
+            <input type="file" id="p-avatar-file" accept="image/png,image/jpeg,image/webp" hidden>
+            <input type="hidden" id="p-avatar-url" name="avatarUrl" value="${esc(me.avatarUrl || '')}">
+            <button type="button" class="btn btn-secondary btn-sm" data-act="avatar-pick">${svg('camera', 15)}Upload photo</button>
+            ${me.avatarUrl ? `<button type="button" class="btn btn-secondary btn-sm" data-act="avatar-clear">Remove</button>` : ''}
+            <span class="hint">JPG, PNG or WebP (auto-resized). Auth0 photo is imported automatically.</span>
+          </div>
+        </div>
         <div class="row2">
           <div class="field"><label for="p-name">Display name</label><input type="text" id="p-name" name="name" maxlength="40" value="${esc(me.name)}" required></div>
           <div class="field"><label for="p-since">When did you arrive?</label><input type="text" id="p-since" name="since" maxlength="60" value="${esc(me.since)}" required></div>
         </div>
         <div class="row2">
+          <div class="field"><label for="p-country">Country</label><select class="input" id="p-country" name="country">${countryOptionsHTML(me.country || 'Germany')}</select></div>
           <div class="field"><label for="p-city">City</label><input type="text" id="p-city" name="city" maxlength="60" value="${esc(me.city || 'Heidelberg')}" required></div>
-          <div class="field"><label for="p-area">Neighbourhood</label><input type="text" id="p-area" name="area" maxlength="60" value="${esc(me.area)}" list="p-hd-areas" required><datalist id="p-hd-areas">${Object.keys(AREAS).map(a => `<option value="${a}">`).join('')}</datalist></div>
         </div>
-        <div class="field"><span class="label">Pin your home neighbourhood (any city)</span>
-          <div class="loc-search-row"><input type="text" id="p-loc-search" class="input" placeholder="Search city or neighbourhood…" autocomplete="off"><button type="button" id="p-loc-btn" class="btn btn-secondary">Search</button></div>
+        <div class="field"><label for="p-area">Neighbourhood <span class="hint">(optional)</span></label><input type="text" id="p-area" name="area" maxlength="60" value="${esc(areaVal)}" placeholder="e.g. Downtown, Soho, Arbat, Shibuya"></div>
+        <div class="field"><span class="label">Pin your home neighbourhood (any country or city)</span>
+          <div class="loc-search-row"><input type="text" id="p-loc-search" class="input" placeholder="Search city or neighbourhood anywhere…" autocomplete="off"><button type="button" id="p-loc-btn" class="btn btn-secondary">Search</button><button type="button" id="p-loc-geo" class="btn btn-secondary" title="Use my current location">${svg('locate', 16)}Near me</button></div>
           <ul id="p-loc-results" class="loc-results" hidden></ul>
           <div id="p-loc-map" style="height:200px;border-radius:var(--r-md);border:1px solid var(--line);overflow:hidden;"></div>
         </div>
@@ -135,9 +154,16 @@ export function profileView() {
     </form>
     <section class="panel"><div class="h-row"><h2>Familiar faces (${friendList.length})</h2><span class="muted">${me.meetupsAttended || 0} meetups attended</span></div>
       ${friendList.length
-        ? `<ul class="members">${friendList.map(f => `<li class="member"><button type="button" class="member-btn" data-act="profile" data-uid="${f.id}">${avatar(f.id)}<span class="member-text"><strong>${esc(f.name)}${f.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}</strong><span>${esc(f.since)} · ${esc(f.area)}${f.metCount ? ` · Met ${f.metCount}×` : ''}</span></span></button><button type="button" class="btn btn-secondary btn-sm" data-act="toggle-friend" data-uid="${f.id}">Remove</button></li>`).join('')}</ul>`
+        ? `<ul class="members">${friendList.map(f => {
+            const dmUnread = getUnreadDmsFrom(f.id);
+            return `<li class="member"><button type="button" class="member-btn" data-act="profile" data-uid="${f.id}">${avatar(f.id)}<span class="member-text"><strong>${esc(f.name)}${f.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}</strong><span>${esc(f.since)} · ${esc(f.area)}${f.metCount ? ` · Met ${f.metCount}×` : ''}</span></span></button><span class="member-btns"><button type="button" class="btn btn-secondary btn-sm" data-act="open-dm" data-uid="${f.id}">${svg('chat', 14)}Message${dmUnread ? `<span class="unread-badge">${dmUnread}</span>` : ''}</button><button type="button" class="btn btn-secondary btn-sm" data-act="toggle-friend" data-uid="${f.id}">Remove</button></span></li>`;
+          }).join('')}</ul>`
         : '<p class="note">Click any member or host on a group page to add them as a familiar face.</p>'}
     </section>
+    ${blockedList.length ? `<section class="panel">
+      <div class="h-row"><h2>Blocked users (${blockedList.length})</h2><span class="muted">Their chat messages are hidden from you</span></div>
+      <ul class="members">${blockedList.map(b => `<li class="member"><span class="member-btn">${avatar(b.id)}<span class="member-text"><strong>${esc(b.name)}</strong><span>${esc(b.city || 'Heidelberg')}, ${esc(b.country || 'Germany')}</span></span></span><button type="button" class="btn btn-secondary btn-sm" data-act="toggle-block" data-uid="${b.id}">Unblock</button></li>`).join('')}</ul>
+    </section>` : ''}
     <section class="panel">
       <div class="h-row"><h2>Account</h2><span class="muted">Signed in with Auth0</span></div>
       ${authUser?.email ? `<p class="muted" style="margin:8px 0 0">${esc(authUser.email)}</p>` : ''}
@@ -153,7 +179,7 @@ export function peopleView() {
   const friendSet = new Set(state.friends);
   const myGroupIds = new Set(joinedGroups().map(g => g.id));
 
-  const others = Object.values(state.people).filter(p => p.id !== me.id);
+  const others = Object.values(state.people).filter(p => p.id !== me.id && !isBlocked(p.id));
   const scored = others.map(p => {
     const sharedGroups = state.groups.filter(g => myGroupIds.has(g.id) && g.members.includes(p.id));
     const sharedInterests = me.interests.filter(i => p.interests.includes(i));
@@ -164,6 +190,7 @@ export function peopleView() {
     score += sharedInterests.length * 10;
     if (p.newHere) score += 5;
     if (p.area === me.area) score += 8;
+    if (p.country === me.country) score += 6;
     return { p, sharedGroups, sharedInterests, isFriend, score };
   });
   scored.sort((a, b) => b.score - a.score);
@@ -173,13 +200,19 @@ export function peopleView() {
   const rest = scored.filter(x => !x.sharedGroups.length && !x.p.newHere && !x.sharedInterests.length);
 
   function personCard({ p, sharedGroups, sharedInterests, isFriend }) {
+    const canDm = isFriend || sharedGroups.length > 0;
+    const dmUnread = getUnreadDmsFrom(p.id);
     const friendBtn = `<button type="button" class="btn btn-sm ${isFriend ? 'btn-going' : 'btn-secondary'}" data-act="toggle-friend" data-uid="${p.id}">${svg('heart', 14)}${isFriend ? 'Familiar face' : 'Add'}</button>`;
+    const dmBtn = canDm
+      ? `<button type="button" class="btn btn-sm btn-secondary" data-act="open-dm" data-uid="${p.id}">${svg('chat', 14)}Message${dmUnread ? `<span class="unread-badge">${dmUnread}</span>` : ''}</button>`
+      : '';
     const groupLine = sharedGroups.length ? `<span class="muted" style="font-size:13px">${sharedGroups.map(g => esc(g.name)).join(' · ')}</span>` : '';
     const interestLine = sharedInterests.length ? `<div class="tags" style="margin-top:4px">${sharedInterests.slice(0, 3).map(i => `<span class="tag" style="font-size:12px">${esc(i)}</span>`).join('')}</div>` : '';
+    const loc = p.country && p.country !== me.country ? `${p.city || p.area}, ${p.country}` : p.area;
     return `<li class="member people-card">
       <button type="button" class="member-btn" data-act="profile" data-uid="${p.id}">
-        ${avatar(p.id)}<span class="member-text"><strong>${esc(p.name)}${p.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}${p.newHere ? '<span class="badge-new">New here</span>' : ''}</strong><span>${esc(p.since)} · ${esc(p.area)}</span>${groupLine}</span>
-      </button>${interestLine}<div class="people-actions">${friendBtn}</div></li>`;
+        ${avatar(p.id)}<span class="member-text"><strong>${esc(p.name)}${p.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}${p.newHere ? '<span class="badge-new">New here</span>' : ''}</strong><span>${esc(p.since)} · ${esc(loc)}</span>${groupLine}</span>
+      </button>${interestLine}<div class="people-actions">${friendBtn}${dmBtn}</div></li>`;
   }
 
   function section(title, subtitle, items) {
@@ -188,7 +221,7 @@ export function peopleView() {
     return `<section class="panel" aria-labelledby="ph-${slug}"><div class="h-row"><h2 id="ph-${slug}">${title}</h2><span class="muted">${subtitle}</span></div><ul class="members">${items.map(personCard).join('')}</ul></section>`;
   }
 
-  return `<div class="page-head"><h1 tabindex="-1">People</h1><p class="lead">Others in Heidelberg — in your groups, new here, or sharing your interests.</p></div>
+  return `<div class="page-head"><h1 tabindex="-1">People</h1><p class="lead">Others in ${esc(me.city || 'Heidelberg')}, ${esc(me.country || 'Germany')} — in your groups, new here, or sharing your interests.</p></div>
   <div class="people-layout">
     ${section('In your groups', `${inMyGroups.length} people`, inMyGroups)}
     ${section('New here & matching interests', `${newHereMatch.length} people`, newHereMatch)}
@@ -212,7 +245,7 @@ export function signInRequiredView(routeName) {
     },
     profile: {
       title: 'Your profile',
-      lead: 'Sign in to set your neighbourhood, interests, and availability for personalised suggestions.'
+      lead: 'Sign in to set your country, city, interests, and availability for personalised suggestions.'
     },
     'start-group': {
       title: 'Start a group',

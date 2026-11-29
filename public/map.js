@@ -1,4 +1,5 @@
 import { CATS, svg } from './icons.js';
+import { countryCodeFor, normalizeCountryName } from './countries.js';
 
 export const AREAS = {
   'Altstadt':          [49.4093, 8.7100],
@@ -203,9 +204,80 @@ function pickerIcon(L) {
   });
 }
 
+async function fetchNominatim(query, countryCode = '', limit = 5) {
+  const cc = countryCode ? `&countrycodes=${encodeURIComponent(countryCode)}` : '';
+  const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&addressdetails=1&limit=${limit}&accept-language=en${cc}`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export function isDefaultHeidelbergCoords(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng)
+    && Math.abs(lat - AREAS.Bergheim[0]) < 0.001
+    && Math.abs(lng - AREAS.Bergheim[1]) < 0.001;
+}
+
+export async function geocodePlace({ country = '', city = '', area = '' } = {}) {
+  const c = String(country || '').trim();
+  const ci = String(city || '').trim();
+  const ar = String(area || '').trim();
+  if (!c && !ci && !ar) return null;
+
+  if ((!c || c.toLowerCase() === 'germany') && ci.toLowerCase() === 'heidelberg' && ar && AREAS[ar]) {
+    return { lat: AREAS[ar][0], lng: AREAS[ar][1], zoom: 14 };
+  }
+
+  const cc = countryCodeFor(c);
+  const suffix = !cc && c ? `, ${c}` : '';
+  const attempts = [];
+  if (ar && ci && ar.toLowerCase() !== ci.toLowerCase()) {
+    attempts.push({ q: `${ar}, ${ci}${suffix}`, cc, zoom: 14 });
+  }
+  if (ci) {
+    attempts.push({ q: `${ci}${suffix}`, cc, zoom: 12 });
+  }
+  if (c) {
+    attempts.push({ q: c, cc, zoom: 5 });
+  }
+
+  for (const a of attempts) {
+    try {
+      const data = await fetchNominatim(a.q, a.cc, 1);
+      if (Array.isArray(data) && data.length > 0) {
+        const lat = parseFloat(data[0].lat);
+        const lng = parseFloat(data[0].lon);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          return { lat, lng, zoom: a.zoom };
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function reverseGeocode(lat, lng) {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&format=json&addressdetails=1&accept-language=en`;
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const r = await res.json();
+    const shortName = String(r.display_name || '').split(',')[0].trim();
+    const city = r.address?.city || r.address?.town || r.address?.village || r.address?.municipality || r.address?.state || shortName;
+    const rawArea = r.address?.neighbourhood || r.address?.suburb || r.address?.quarter || r.address?.city_district || r.address?.borough || '';
+    const name = rawArea || (shortName.toLowerCase() !== city.toLowerCase() ? shortName : '');
+    const country = normalizeCountryName(r.address?.country_code || r.address?.country || '', '');
+    return { lat, lng, name, city, country };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Interactive global location picker using Nominatim + Leaflet.
- * opts: { lat, lng, cityHint, searchInputId, searchBtnId, resultsListId, onLocation(lat, lng, name, city) }
+ * opts: { lat, lng, cityHint, searchInputId, searchBtnId, resultsListId, countrySelectId, cityInputId, areaInputId, autoSyncOnMount, onLocation(lat, lng, name, city, country, meta) }
  */
 export function initLocationPicker(containerId, opts = {}) {
   const existing = maps.get(containerId);
@@ -216,6 +288,7 @@ export function initLocationPicker(containerId, opts = {}) {
 
   observeReady(el, async () => {
     const L = await loadLeaflet();
+    if (!el.isConnected) return;
     if (!L) {
       renderFallback(el, 'Location map unavailable offline');
       return;
@@ -231,31 +304,112 @@ export function initLocationPicker(containerId, opts = {}) {
       maxZoom: 19
     }).addTo(map);
 
-    map.setView([startLat, startLng], opts.lat ? 15 : 13);
+    map.setView([startLat, startLng], opts.lat ? 14 : 13);
     map.invalidateSize();
 
     let marker = null;
+    let syncTimer = null;
+    let syncSeq = 0;
+    let lastSyncedKey = '';
 
-    function placeMarker(lat, lng, name = '', city = '') {
+    function placeMarker(lat, lng, name = '', city = '', country = '', source = 'click') {
       if (marker) marker.setLatLng([lat, lng]);
       else {
         marker = L.marker([lat, lng], { icon: pickerIcon(L), draggable: true }).addTo(map);
         marker.on('dragend', e => {
+          clearTimeout(syncTimer);
+          syncSeq++;
           const p = e.target.getLatLng();
-          if (opts.onLocation) opts.onLocation(p.lat, p.lng, name, city);
+          if (opts.onLocation) opts.onLocation(p.lat, p.lng, '', '', '', { source: 'drag' });
         });
       }
-      if (opts.onLocation) opts.onLocation(lat, lng, name, city);
+      if (opts.onLocation) opts.onLocation(lat, lng, name, city, country, { source });
     }
 
-    map.on('click', e => placeMarker(e.latlng.lat, e.latlng.lng, '', ''));
-    if (opts.lat && opts.lng) placeMarker(opts.lat, opts.lng, '', '');
+    map.on('click', e => {
+      clearTimeout(syncTimer);
+      syncSeq++;
+      placeMarker(e.latlng.lat, e.latlng.lng, '', '', '', 'click');
+    });
+    if (opts.lat && opts.lng) placeMarker(opts.lat, opts.lng, '', '', '', 'init');
 
     maps.set(containerId, { map, L, markers: marker ? [marker] : [] });
 
     const searchInput = document.getElementById(opts.searchInputId || 's-loc-search');
     const searchBtn = document.getElementById(opts.searchBtnId || 's-loc-btn');
+    const geoBtn = opts.geoBtnId ? document.getElementById(opts.geoBtnId) : null;
     const resultsList = document.getElementById(opts.resultsListId || 's-loc-results');
+    const countrySelect = opts.countrySelectId ? document.getElementById(opts.countrySelectId) : null;
+    const cityInput = opts.cityInputId ? document.getElementById(opts.cityInputId) : null;
+    const areaInput = opts.areaInputId ? document.getElementById(opts.areaInputId) : null;
+
+    if (geoBtn) {
+      geoBtn.addEventListener('click', () => {
+        if (!navigator.geolocation) {
+          opts.onGeoError?.('Location detection is not supported in this browser.');
+          return;
+        }
+        const origHtml = geoBtn.innerHTML;
+        geoBtn.disabled = true;
+        geoBtn.textContent = 'Locating…';
+        navigator.geolocation.getCurrentPosition(
+          async pos => {
+            const { latitude: lat, longitude: lng } = pos.coords;
+            clearTimeout(syncTimer);
+            syncSeq++;
+            const rev = await reverseGeocode(lat, lng);
+            if (!el.isConnected) return;
+            const name = rev?.name || '';
+            const city = rev?.city || '';
+            const country = rev?.country || '';
+            placeMarker(lat, lng, name, city, country, 'search');
+            lastSyncedKey = `${countrySelect?.value?.trim() || country}|${cityInput?.value?.trim() || city}|${areaInput?.value?.trim() || name}`.toLowerCase();
+            map.setView([lat, lng], 14);
+            geoBtn.disabled = false;
+            geoBtn.innerHTML = origHtml;
+          },
+          () => {
+            if (!el.isConnected) return;
+            geoBtn.disabled = false;
+            geoBtn.innerHTML = origHtml;
+            opts.onGeoError?.('Could not access your location — search or click the map instead.');
+          },
+          { enableHighAccuracy: false, timeout: 10000 }
+        );
+      });
+    }
+
+    async function syncFromFields() {
+      const country = countrySelect?.value?.trim() || '';
+      const city = cityInput?.value?.trim() || '';
+      const area = areaInput?.value?.trim() || '';
+      if (!country && !city && !area) return;
+      const key = `${country}|${city}|${area}`.toLowerCase();
+      if (key === lastSyncedKey) return;
+      const seq = ++syncSeq;
+      const geo = await geocodePlace({ country, city, area });
+      if (!geo || seq !== syncSeq || !el.isConnected) return;
+      lastSyncedKey = key;
+      placeMarker(geo.lat, geo.lng, '', '', '', 'sync');
+      map.setView([geo.lat, geo.lng], geo.zoom);
+    }
+
+    function scheduleSync(delayMs = 550) {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(syncFromFields, delayMs);
+    }
+
+    if (countrySelect) countrySelect.addEventListener('change', () => { clearTimeout(syncTimer); syncFromFields(); });
+    if (cityInput) {
+      cityInput.addEventListener('input', () => scheduleSync(550));
+      cityInput.addEventListener('change', () => { clearTimeout(syncTimer); syncFromFields(); });
+    }
+    if (areaInput) {
+      areaInput.addEventListener('input', () => scheduleSync(550));
+      areaInput.addEventListener('change', () => { clearTimeout(syncTimer); syncFromFields(); });
+    }
+    if (opts.autoSyncOnMount) syncFromFields();
+
     if (!searchInput || !searchBtn || !resultsList) return;
 
     async function doSearch() {
@@ -265,17 +419,23 @@ export function initLocationPicker(containerId, opts = {}) {
       resultsList.hidden = false;
       try {
         const query = opts.globalSearch ? q : (opts.cityHint ? `${q} ${opts.cityHint}` : q);
-        const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&addressdetails=1&limit=5&accept-language=en`;
-        const res = await fetch(url, { headers: { 'User-Agent': 'CommonApp/1.0' } });
-        const data = await res.json();
+        const selectedCode = countrySelect ? countryCodeFor(countrySelect.value) : '';
+        let data = await fetchNominatim(query, selectedCode, 5);
+        if (!data.length && selectedCode) {
+          // Fall back to worldwide search if the user typed a place in another country
+          data = await fetchNominatim(query, '', 5);
+        }
         if (!data.length) {
           resultsList.innerHTML = '<li class="loc-noresult">No results — try another query or click the map</li>';
           return;
         }
         resultsList.innerHTML = data.map((r, i) => {
-          const city = r.address?.city || r.address?.town || r.address?.village || '';
-          const shortName = r.display_name.split(',')[0];
-          return `<li><button type="button" class="loc-result" data-idx="${i}" data-lat="${r.lat}" data-lng="${r.lon}" data-name="${shortName.replace(/"/g, '&quot;')}" data-city="${city.replace(/"/g, '&quot;')}">${r.display_name.split(',').slice(0, 3).join(', ')}</button></li>`;
+          const shortName = r.display_name.split(',')[0].trim();
+          const city = r.address?.city || r.address?.town || r.address?.village || r.address?.municipality || r.address?.state || shortName;
+          const rawArea = r.address?.neighbourhood || r.address?.suburb || r.address?.quarter || r.address?.city_district || r.address?.borough || '';
+          const neighbourhood = rawArea || (shortName.toLowerCase() !== city.toLowerCase() ? shortName : '');
+          const country = normalizeCountryName(r.address?.country_code || r.address?.country || '', '');
+          return `<li><button type="button" class="loc-result" data-idx="${i}" data-lat="${r.lat}" data-lng="${r.lon}" data-name="${neighbourhood.replace(/"/g, '&quot;')}" data-city="${city.replace(/"/g, '&quot;')}" data-country="${country.replace(/"/g, '&quot;')}">${r.display_name.split(',').slice(0, 3).join(', ')}</button></li>`;
         }).join('');
       } catch {
         resultsList.innerHTML = '<li class="loc-noresult">Search failed — click the map to place manually</li>';
@@ -288,13 +448,17 @@ export function initLocationPicker(containerId, opts = {}) {
     resultsList.addEventListener('click', e => {
       const btn = e.target.closest('.loc-result');
       if (!btn) return;
+      clearTimeout(syncTimer);
+      syncSeq++;
       const lat = parseFloat(btn.dataset.lat);
       const lng = parseFloat(btn.dataset.lng);
       const name = btn.dataset.name;
       const city = btn.dataset.city;
-      placeMarker(lat, lng, name, city);
-      map.setView([lat, lng], 15);
-      searchInput.value = name;
+      const country = btn.dataset.country || '';
+      placeMarker(lat, lng, name, city, country, 'search');
+      lastSyncedKey = `${countrySelect?.value?.trim() || country}|${cityInput?.value?.trim() || city}|${areaInput?.value?.trim() || name}`.toLowerCase();
+      map.setView([lat, lng], name ? 15 : 12);
+      searchInput.value = name || city;
       resultsList.hidden = true;
     });
   });
