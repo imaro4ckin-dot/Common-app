@@ -84,13 +84,21 @@ common-app/
 │   ├── data.js       # Seed people, groups, areas, categories
 │   └── ics.js        # Per-group & per-user ICS calendar generation
 ├── public/
-│   ├── index.html    # Shell — one page, loads Auth0 SPA JS SDK
-│   ├── auth.js       # Auth0 SPA client init, login/logout, silent tokens
-│   ├── app.js        # SPA router, views, SSE client, event handling
-│   ├── schedule.js   # Shared session-date & rating-window logic
-│   ├── map.js        # Leaflet map init, global location picker, mini-map
-│   ├── icons.js      # SVG icon library + category definitions
-│   └── styles.css    # Design tokens, layout, components
+│   ├── index.html       # Shell — one page, loads Auth0 SPA JS SDK
+│   ├── app.js           # SPA router, render loop, delegated event handlers
+│   ├── auth.js          # Auth0 SPA client init, login/logout, silent tokens
+│   ├── api.js           # Authenticated fetch client & live SSE connection
+│   ├── state.js         # Shared state, UI flags, formatting & calendar helpers
+│   ├── sheets.js        # Toast, onboarding dialog, and modal sheets
+│   ├── views/
+│   │   ├── discover.js  # Discover grid/map view, filters, group card
+│   │   ├── group.js     # Group detail, RSVP, arrival check-in, chat
+│   │   ├── forms.js     # Start group & Edit group forms + live previews
+│   │   └── pages.js     # My Groups, Calendar, People, Profile, sign-in gate
+│   ├── schedule.js      # Shared session-date & rating-window logic
+│   ├── map.js           # Leaflet map init, global location picker, mini-map
+│   ├── icons.js         # SVG icon library + category definitions
+│   └── styles.css       # Design tokens, layout, components
 ├── test/
 │   └── app.test.js   # Unit, auth, migration, API, ICS, and SSE tests
 ├── data/             # SQLite database (gitignored, auto-created)

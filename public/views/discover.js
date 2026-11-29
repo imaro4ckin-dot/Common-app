@@ -1,0 +1,128 @@
+import { CATS, svg } from '../icons.js';
+import {
+  FAV,
+  LANGS,
+  LANG_LEVELS,
+  avatar,
+  cost,
+  esc,
+  fmt,
+  friendCount,
+  isMember,
+  joinedGroups,
+  langs,
+  newCount,
+  nextSession,
+  state,
+  ui,
+  when
+} from '../state.js';
+
+export function cardHTML(g, preview = false) {
+  const c = CATS[g.cat];
+  const nn = newCount(g);
+  const fc = friendCount(g);
+  const tag = preview ? 'div' : 'a';
+  const status = isMember(g) ? `<span class="joined">${svg('check', 14)}${g.host === state.me?.id ? 'Hosting' : g.coHost === state.me?.id ? 'Co-host' : 'Joined'}</span>` : '';
+  const topBadge = g.friendsOnly
+    ? `<span class="badge-friend">${svg('heart', 12)}Friends only</span>`
+    : fc > 0
+      ? `<span class="badge-friend">${fc} ${fc === 1 ? 'friend' : 'friends'}</span>`
+      : nn ? `<span class="badge-new">${nn} new here</span>` : '';
+
+  let matchLabel = '';
+  if (g.matchedInterestCount > 1) {
+    matchLabel = `${g.matchedInterestCount} interests match`;
+  } else if (g.matchReasons?.length) {
+    matchLabel = g.matchReasons[0];
+  }
+  const reasonLine = !preview && matchLabel
+    ? `<div class="tags"><span class="match-tag">${svg('spark', 12)}${esc(matchLabel)}</span></div>`
+    : '';
+
+  const langTag = `${langs(g)}${g.langLevel && g.langLevel !== 'all' ? ` · ${LANG_LEVELS[g.langLevel].split(' ')[0]}` : ''}`;
+
+  return `<${tag} class="card"${preview ? '' : ` href="#group-${g.id}"`} style="--cat:${c.hue}">
+    <div class="gc-top"><span class="cat-tile">${svg(g.cat, 20)}</span><span class="gc-cat"><span>${c.label}</span><span class="muted">${g.distKm.toFixed(1)} km away</span></span>${topBadge}</div>
+    <h3>${esc(g.name)}</h3>
+    ${reasonLine}
+    <ul class="facts-mini"><li>${svg('clock', 16)}${esc(when(g))}</li><li>${svg('pin', 16)}${esc(g.place)}, ${esc(g.area)}</li></ul>
+    <div class="tags"><span class="tag">${svg('globe', 14)}${esc(langTag)}</span><span class="tag">${esc(cost(g))}</span></div>
+    <div class="gc-foot"><span class="stack">${g.members.slice(0, 4).map(id => avatar(id)).join('')}</span><span class="muted">${g.members.length} of ${g.size} places taken</span>${status}</div>
+  </${tag}>`;
+}
+
+export function filtered() {
+  const list = state.groups.filter(g =>
+    (ui.cat === 'all' || g.cat === ui.cat) &&
+    (ui.lang === 'any' || g.lang.includes(ui.lang)) &&
+    (ui.dist === 'any' || g.distKm <= Number(ui.dist)) &&
+    (!ui.friendsOnly || g.friendsOnly || friendCount(g) > 0) &&
+    (!ui.newHereOnly || newCount(g) > 0)
+  );
+  if (ui.sort === 'suggested') {
+    return list.sort((a, b) => (b.matchScore - a.matchScore) || (a.distKm - b.distKm));
+  }
+  return list.sort((a, b) => a.distKm - b.distKm);
+}
+
+function chip(val, label, icon) {
+  return `<button type="button" class="chip" data-act="cat" data-val="${val}" data-key="cat-${val}" aria-pressed="${ui.cat === val}">${icon ? svg(icon, 16) : ''}${label}</button>`;
+}
+
+export function discoverView() {
+  const list = filtered();
+  const mine = joinedGroups();
+  const extra = ui.cat !== 'all' && !FAV.includes(ui.cat) ? chip(ui.cat, CATS[ui.cat].label, ui.cat) : '';
+  const opts = (arr, cur) => arr.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${l}</option>`).join('');
+
+  const toolbar = `<div class="toolbar">
+    <div class="chips" role="group" aria-label="Activity">
+      ${chip('all', 'All')}
+      ${FAV.map(k => chip(k, CATS[k].label, k)).join('')}
+      ${extra}
+      <button type="button" class="chip" data-act="more" data-key="more" aria-haspopup="dialog">${svg('grid', 16)}More activities</button>
+      ${state.authenticated ? `<button type="button" class="chip" data-act="toggle-friends" data-key="f-friends" aria-pressed="${ui.friendsOnly}">${svg('heart', 15)}Friends</button>` : ''}
+      <button type="button" class="chip" data-act="toggle-new-here" data-key="f-new-here" aria-pressed="${ui.newHereOnly}">${svg('spark', 15)}New here</button>
+    </div>
+    <div class="tools">
+      <label class="select"><span class="sr-only">Sort</span><select id="f-sort" data-filter="sort" data-key="f-sort">${opts(state.authenticated ? [['suggested', 'Suggested for you'], ['closest', 'Closest first']] : [['closest', 'Closest first']], state.authenticated ? ui.sort : 'closest')}</select></label>
+      <label class="select"><span class="sr-only">Language</span><select id="f-lang" data-filter="lang" data-key="f-lang">${opts([['any', 'Any language'], ...LANGS.map(l => [l, l])], ui.lang)}</select></label>
+      <label class="select"><span class="sr-only">Distance</span><select id="f-dist" data-filter="dist" data-key="f-dist">${opts([['any', 'Any distance'], ['1', 'Within 1 km'], ['2', 'Within 2 km'], ['3', 'Within 3 km'], ['10', 'Within 10 km']], ui.dist)}</select></label>
+      <div class="seg" role="group" aria-label="Show as"><button type="button" data-act="view" data-val="list" data-key="v-list" aria-pressed="${ui.view === 'list'}">${svg('list', 16)}List</button><button type="button" data-act="view" data-val="map" data-key="v-map" aria-pressed="${ui.view === 'map'}">${svg('map', 16)}Map</button></div>
+    </div>
+  </div>`;
+
+  const sortSummary = state.authenticated && ui.sort === 'suggested'
+    ? 'ranked by your interests & availability'
+    : 'closest to ' + esc(state.me?.area || 'Heidelberg');
+  const line = `<div class="result-line"><span>${list.length} ${list.length === 1 ? 'group' : 'groups'}${ui.cat !== 'all' ? ' for ' + CATS[ui.cat].label.toLowerCase() : ''} · ${sortSummary}</span></div>`;
+
+  const wishKey = ui.cat;
+  const wishCount = ui.cat !== 'all' ? (state.wishCounts?.[wishKey] || 0) : 0;
+  const myWish = ui.cat !== 'all' && state.wishes?.some(w => w.cat === wishKey && w.area === 'any');
+  const wishBtn = ui.cat !== 'all'
+    ? `<button type="button" class="btn ${myWish ? 'btn-going' : 'btn-secondary'}" data-act="wish" data-cat="${ui.cat}" data-area="any">${svg('heart', 16)}${myWish ? 'Wished for' : 'Wish for this'}${wishCount > 0 ? ` · ${wishCount}` : ''}</button>`
+    : '';
+
+  const empty = `<div class="panel empty"><h2>No groups match yet</h2><p class="muted">Try another language, turn off the friends filter, or widen the distance. Or start the group you were looking for.</p><div class="actions"><button type="button" class="btn btn-secondary" data-act="clear">Clear filters</button><a class="btn btn-primary" href="#start-group" data-act="start-with">${svg('plus', 16)}Start a group</a>${wishBtn}</div></div>`;
+
+  let body;
+  if (ui.view === 'map') {
+    if (!list.some(g => g.id === ui.pin)) ui.pin = list[0] ? list[0].id : null;
+    body = `${line}<div class="map-layout">
+      <div id="leaflet-map" class="leaflet-container-wrap" style="height:480px;border-radius:var(--r-lg);border:1px solid var(--line);overflow:hidden;"></div>
+      <div class="map-list">${list.length ? list.map(g => `<button type="button" class="row-btn" data-act="pin" data-id="${g.id}" data-key="row-${g.id}" aria-pressed="${g.id === ui.pin}" style="--cat:${CATS[g.cat].hue}"><span class="cat-tile">${svg(g.cat, 20)}</span><span class="rb-text"><strong>${esc(g.name)}</strong><span class="muted">${esc(when(g))} · ${g.distKm.toFixed(1)} km</span></span></button>`).join('') : empty}</div></div>`;
+  } else {
+    const next = mine[0];
+    const side = next
+      ? `<section class="panel next-card" aria-labelledby="next-h"><h2 id="next-h">Coming up</h2><p class="when">${esc(fmt(nextSession(next), { weekday: 'long', day: 'numeric', month: 'long' }))} · ${next.time}</p><p>${esc(next.name)}<br><span class="muted">${esc(next.place)}, ${esc(next.area)}</span></p><a class="btn btn-secondary" href="#my-groups">See your week</a></section>`
+      : `<section class="panel" aria-labelledby="how-h"><h2 id="how-h">How it works</h2><ol class="steps"><li>Find a small group near you that meets every week.</li><li>Join and say hello in the group chat.</li><li>Each week, tap Going or Skip. Skipping keeps your place.</li><li>Add familiar faces as friends and keep showing up.</li></ol></section>`;
+    const profileCard = state.authenticated && state.me
+      ? `<section class="panel next-card" aria-labelledby="prof-h"><h2 id="prof-h">Your suggestions</h2><p class="muted">Tailored for <strong>${esc(state.me.name)}</strong> in ${esc(state.me.area)}, ${esc(state.me.city || 'Heidelberg')} (${state.me.interests.slice(0, 3).map(esc).join(', ') || 'all interests'}).</p><a class="btn btn-secondary btn-sm" href="#profile">Edit location &amp; interests</a></section>`
+      : `<section class="panel next-card" aria-labelledby="join-h"><h2 id="join-h">Join a group</h2><p class="muted">Sign in to get personalised suggestions, join meetups, chat with members, and sync your calendar.</p><div class="form-actions"><button type="button" class="btn btn-primary btn-sm" data-act="signup">Sign up</button><button type="button" class="btn btn-secondary btn-sm" data-act="login">Log in</button></div></section>`;
+    body = `<div class="discover"><div>${line}${list.length ? `<div class="results">${list.map(g => cardHTML(g)).join('')}</div>` : empty}</div><aside class="side">${side}${profileCard}</aside></div>`;
+  }
+
+  return `<div class="page-head"><h1 tabindex="-1">Find your people in ${esc(state.me?.city || 'Heidelberg')}</h1><p class="lead">Small groups that meet every week, so new faces become familiar ones.</p></div>${toolbar}${body}`;
+}
