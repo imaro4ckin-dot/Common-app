@@ -3,8 +3,30 @@
   "version": "1.0.0",
   "description": "Common — Weekly small-group meetups for newcomers to build lasting friendships",
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/imaro4ckin-dot/Common-app.git"
+  },
+  "homepage": "https://github.com/imaro4ckin-dot/Common-app#readme",
+  "bugs": {
+    "url": "https://github.com/imaro4ckin-dot/Common-app/issues"
+  },
+  "keywords": [
+    "meetups",
+    "community",
+    "nodejs",
+    "sqlite",
+    "vanilla-js",
+    "auth0",
+    "sse",
+    "leaflet",
+    "ics",
+    "zero-dependencies"
+  ],
   "scripts": {
     "start": "node src/server.js",
+    "check": "node scripts/check.js",
     "test": "node --test test/*.test.js"
   },
   "engines": {

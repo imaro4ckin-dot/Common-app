@@ -546,3 +546,62 @@ test('SSE /api/events requires single-use ticket and broadcasts state_changed on
     db.close();
   }
 });
+
+test('host group management: edit full details, remove member, delete group, and enforce host-only 403s', async () => {
+  const db = createDb(':memory:');
+  const tokens = linkSeededUsersToAuth0(db);
+  const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens) });
+  try {
+    // Host ('lena') edits full details of 'run'
+    const editRes = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/groups/run',
+      token: 'tok-lena',
+      body: { name: 'Neckar Tempo Run', place: 'Alte Brücke', size: 8, cost: 2 }
+    });
+    assert.equal(editRes.status, 200);
+    const edited = editRes.data.groups.find(g => g.id === 'run');
+    assert.equal(edited.name, 'Neckar Tempo Run');
+    assert.equal(edited.place, 'Alte Brücke');
+    assert.equal(edited.size, 8);
+    assert.equal(edited.cost, 2);
+
+    // Non-host ('kofi') cannot kick or delete
+    const badKick = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/run/kick',
+      token: 'tok-kofi',
+      body: { userId: 'me' }
+    });
+    assert.equal(badKick.status, 403);
+
+    const badDelete = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/run/delete',
+      token: 'tok-kofi'
+    });
+    assert.equal(badDelete.status, 403);
+
+    // Host removes member ('kofi')
+    const kickRes = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/run/kick',
+      token: 'tok-lena',
+      body: { userId: 'kofi' }
+    });
+    assert.equal(kickRes.status, 200);
+    assert.equal(kickRes.data.groups.find(g => g.id === 'run').members.includes('kofi'), false);
+
+    // Host deletes group
+    const delRes = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/run/delete',
+      token: 'tok-lena'
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.data.groups.some(g => g.id === 'run'), false);
+  } finally {
+    app.closeSse();
+    db.close();
+  }
+});
