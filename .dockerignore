@@ -9,6 +9,7 @@ e2e
 scripts
 playwright.config.js
 playwright-report
+render.yaml
 test-results
 test-results.xml
 *.log

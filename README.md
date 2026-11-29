@@ -128,6 +128,18 @@ docker compose up --build
 ```
 This boots a local `postgres:17-alpine` database alongside the Common app container at `http://127.0.0.1:3456`.
 
+### Deploy to Render (Free Tier)
+Common ships with [`render.yaml`](./render.yaml) configured for Render's Free Docker web service (Frankfurt region, `/healthz` health check, `SEED_DEMO_DATA=false`):
+
+1. Push your repository, then open:
+   `https://render.com/deploy?repo=https://github.com/imaro4ckin-dot/Common-app`
+2. When prompted, fill in the three required environment variables from your local `.env`:
+   - `DATABASE_URL` (your Supabase Transaction/Session pooler URI)
+   - `AUTH0_DOMAIN`
+   - `AUTH0_CLIENT_ID`
+   - *(Optional, for CDN-hosted avatars)* `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`
+3. Once Render gives you `https://<your-service>.onrender.com`, add it to your Auth0 SPA application's **Allowed Callback URLs**, **Allowed Logout URLs**, and **Allowed Web Origins**.
+
 ---
 
 ## Project Structure
@@ -175,6 +187,7 @@ common-app/
 ├── playwright.config.js             # Desktop + mobile Chromium projects, auto-starts the E2E server
 ├── Dockerfile
 ├── docker-compose.yml
+├── render.yaml                      # Render Free Docker blueprint (Frankfurt + /healthz)
 ├── .env.example
 └── package.json
 ```
