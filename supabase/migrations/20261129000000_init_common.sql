@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS public.users (
   interests JSONB NOT NULL DEFAULT '[]'::jsonb,
   availability JSONB NOT NULL DEFAULT '[]'::jsonb,
   intro TEXT NOT NULL DEFAULT '',
-  avatar_url TEXT NOT NULL DEFAULT ''
+  avatar_url TEXT NOT NULL DEFAULT '',
+  onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE IF NOT EXISTS public.groups (

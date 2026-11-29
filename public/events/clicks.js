@@ -220,6 +220,7 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
             patch.interests = [...(ob?.querySelectorAll('input[name="interests"]:checked') || [])].map(el => el.value);
           } else if (step === 3) {
             patch.availability = [...(ob?.querySelectorAll('input[name="availability"]:checked') || [])].map(el => Number(el.value));
+            patch.onboardingCompleted = true;
             mergeState(await api('/api/me', { method: 'PATCH', body: JSON.stringify(patch) }));
             ui.onboarding = null;
             obDialog?.close();
@@ -233,6 +234,10 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
           break;
         }
         case 'ob-skip':
+          if (state.me) state.me.onboardingCompleted = true;
+          try {
+            mergeState(await api('/api/me', { method: 'PATCH', body: JSON.stringify({ onboardingCompleted: true }) }));
+          } catch {}
           ui.onboarding = null;
           obDialog?.close();
           break;

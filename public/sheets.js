@@ -35,6 +35,17 @@ export function toast(msg) {
 
 /* Onboarding dialog */
 export const obDialog = document.getElementById('onboarding');
+if (obDialog) {
+  obDialog.addEventListener('cancel', () => {
+    ui.onboarding = null;
+    if (state.authenticated && state.me && !state.me.onboardingCompleted) {
+      state.me.onboardingCompleted = true;
+      api('/api/me', { method: 'PATCH', body: JSON.stringify({ onboardingCompleted: true }) })
+        .then(mergeState)
+        .catch(() => {});
+    }
+  });
+}
 
 export function renderOnboarding() {
   if (!ui.onboarding || !obDialog) return;

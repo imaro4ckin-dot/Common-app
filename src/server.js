@@ -354,6 +354,9 @@ export function createApp(db, opts = {}) {
           ? body.availability.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6)
           : existing.availability;
         const newHere = typeof body.newHere === 'boolean' ? body.newHere : Boolean(existing.newHere);
+        const onboardingCompleted = typeof body.onboardingCompleted === 'boolean'
+          ? body.onboardingCompleted
+          : Boolean(existing.onboardingCompleted);
         let avatarUrl = existing.avatarUrl || '';
         if (typeof body.avatarUrl === 'string') {
           const clean = sanitizeAvatarUrl(body.avatarUrl);
@@ -373,12 +376,12 @@ export function createApp(db, opts = {}) {
           `UPDATE public.users
            SET name = $1, since = $2, intro = $3, country = $4, city = $5, area = $6,
                home_lat = $7, home_lng = $8, languages = $9::jsonb, interests = $10::jsonb,
-               availability = $11::jsonb, new_here = $12, avatar_url = $13
-           WHERE id = $14`,
+               availability = $11::jsonb, new_here = $12, avatar_url = $13, onboarding_completed = $14
+           WHERE id = $15`,
           [
             name, since, intro, country, city, area, homeLat, homeLng,
             JSON.stringify(languages), JSON.stringify(interests), JSON.stringify(availability),
-            newHere, avatarUrl, existing.id
+            newHere, avatarUrl, onboardingCompleted, existing.id
           ]
         );
 

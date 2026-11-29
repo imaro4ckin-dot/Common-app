@@ -99,6 +99,8 @@ test.describe('authenticated user journeys', () => {
 
     await expect(ob).toBeHidden();
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Tokyo, Japan');
+    await page.reload();
+    await expect(ob).toBeHidden();
     expect(problems).toEqual([]);
   });
 
@@ -189,6 +191,8 @@ test.describe('authenticated user journeys', () => {
     await expect(skipBtn).toBeVisible();
     await skipBtn.click();
     await expect(page.locator('#onboarding')).toBeHidden();
+    await page.reload();
+    await expect(page.locator('#onboarding')).toBeHidden();
 
     await page.goto('/#profile');
     await expect(page.locator('#profile-form')).toBeVisible();
@@ -202,6 +206,7 @@ test.describe('authenticated user journeys', () => {
     await expect(page.locator('#toast')).toContainText(/saved|updated/i);
 
     await page.reload();
+    await expect(page.locator('#onboarding')).toBeHidden();
     await expect(page.locator('#p-country')).toHaveValue('Russia');
     await expect(page.locator('#p-city')).toHaveValue('Moscow');
     await expect(page.locator('#p-intro')).toHaveValue(savedIntro);

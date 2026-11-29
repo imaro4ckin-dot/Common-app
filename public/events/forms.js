@@ -211,7 +211,8 @@ export function bindFormEvents({ route, render }) {
             intro: fd.get('intro'),
             interests: fd.getAll('interests'),
             languages: fd.getAll('languages'),
-            availability: fd.getAll('availability').map(Number)
+            availability: fd.getAll('availability').map(Number),
+            onboardingCompleted: true
           })
         }));
         render();

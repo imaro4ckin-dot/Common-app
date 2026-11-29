@@ -135,6 +135,9 @@ export function shouldSeedDemoData(env = process.env) {
 export async function initDb(db, opts = {}) {
   const initSql = readFileSync(INIT_SQL_PATH, 'utf8');
   await db.exec(initSql);
+  await db.exec(
+    'ALTER TABLE public.users ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE;'
+  );
 
   const env = opts.env || process.env;
   const seedEnabled = typeof opts.seed === 'boolean' ? opts.seed : shouldSeedDemoData(env);
@@ -202,8 +205,8 @@ export async function seedDatabase(db) {
     await db.query(
       `INSERT INTO public.users (
         id, auth0_sub, calendar_token, name, since, new_here, verified,
-        country, city, area, home_lat, home_lng, languages, interests, availability, intro, avatar_url
-      ) VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14::jsonb, $15, $16)`,
+        country, city, area, home_lat, home_lng, languages, interests, availability, intro, avatar_url, onboarding_completed
+      ) VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14::jsonb, $15, $16, TRUE)`,
       [
         p.id,
         generateCalendarToken(),
@@ -351,6 +354,7 @@ function mapUserRow(row, { includePrivate = false } = {}) {
     base.homeLat = Number.isFinite(Number(row.home_lat)) ? Number(row.home_lat) : dLat;
     base.homeLng = Number.isFinite(Number(row.home_lng)) ? Number(row.home_lng) : dLng;
     base.calendarToken = row.calendar_token || null;
+    base.onboardingCompleted = Boolean(row.onboarding_completed);
   }
   return base;
 }

@@ -541,6 +541,27 @@ test('global countries & safety: any country on profile/groups, blocking hides c
   };
   const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens) });
   try {
+    // 0. Newly provisioned user starts with onboardingCompleted = false (and private field omitted from people)
+    const initialRes = await invokeApp(app, { method: 'GET', url: '/api/state', token: 'tok-tokyo' });
+    assert.equal(initialRes.status, 200);
+    assert.equal(initialRes.data.me.onboardingCompleted, false);
+    assert.equal(initialRes.data.people[initialRes.data.me.id].onboardingCompleted, undefined);
+
+    const obRes = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/me',
+      token: 'tok-tokyo',
+      body: { onboardingCompleted: true }
+    });
+    assert.equal(obRes.status, 200);
+    assert.equal(obRes.data.me.onboardingCompleted, true);
+    assert.deepEqual(obRes.data.me.interests, []);
+    assert.deepEqual(obRes.data.me.availability, []);
+
+    const afterObRes = await invokeApp(app, { method: 'GET', url: '/api/state', token: 'tok-tokyo' });
+    assert.equal(afterObRes.status, 200);
+    assert.equal(afterObRes.data.me.onboardingCompleted, true);
+
     // 1. User selects any country (Japan / Tokyo) via ISO code or full name
     const profRes = await invokeApp(app, {
       method: 'PATCH',

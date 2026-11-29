@@ -359,7 +359,7 @@ async function loadState() {
   mergeState(res);
   if (state.authenticated && state.me) {
     connectEvents(handleLiveUpdate);
-    if (state.me.interests.length === 0 && state.me.availability.length === 0) {
+    if (!state.me.onboardingCompleted) {
       ui.onboarding = 1;
       renderOnboarding();
     }
