@@ -34,6 +34,7 @@ export const ui = {
   cat: 'all',
   lang: 'any',
   country: 'any',
+  countryPicked: false,
   dist: 'any',
   search: '',
   sort: 'suggested',

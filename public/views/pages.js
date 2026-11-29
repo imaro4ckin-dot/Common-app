@@ -179,7 +179,13 @@ export function peopleView() {
   const friendSet = new Set(state.friends);
   const myGroupIds = new Set(joinedGroups().map(g => g.id));
 
-  const others = Object.values(state.people).filter(p => p.id !== me.id && !isBlocked(p.id));
+  const others = Object.values(state.people).filter(p => {
+    if (p.id === me.id || isBlocked(p.id)) return false;
+    const sameCountry = (p.country || 'Germany') === (me.country || 'Germany');
+    const isFriend = friendSet.has(p.id);
+    const sharesGroup = state.groups.some(g => myGroupIds.has(g.id) && g.members.includes(p.id));
+    return sameCountry || isFriend || sharesGroup;
+  });
   const scored = others.map(p => {
     const sharedGroups = state.groups.filter(g => myGroupIds.has(g.id) && g.members.includes(p.id));
     const sharedInterests = me.interests.filter(i => p.interests.includes(i));
@@ -221,11 +227,15 @@ export function peopleView() {
     return `<section class="panel" aria-labelledby="ph-${slug}"><div class="h-row"><h2 id="ph-${slug}">${title}</h2><span class="muted">${subtitle}</span></div><ul class="members">${items.map(personCard).join('')}</ul></section>`;
   }
 
+  const emptyPeople = `<div class="panel empty"><h2>No one else in ${esc(me.country || 'your country')} yet</h2><p class="muted">Start a group or share an invite link to bring your local crew onto Common.</p><div class="actions"><a class="btn btn-primary" href="#start-group">Start a group</a></div></div>`;
+
   return `<div class="page-head"><h1 tabindex="-1">People</h1><p class="lead">Others in ${esc(me.city || 'Heidelberg')}, ${esc(me.country || 'Germany')} — in your groups, new here, or sharing your interests.</p></div>
   <div class="people-layout">
+    ${scored.length ? `
     ${section('In your groups', `${inMyGroups.length} people`, inMyGroups)}
     ${section('New here & matching interests', `${newHereMatch.length} people`, newHereMatch)}
     ${rest.length ? section('Everyone else', `${rest.length} people`, rest) : ''}
+    ` : emptyPeople}
   </div>`;
 }
 

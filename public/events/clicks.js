@@ -63,7 +63,18 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
         case 'pin': ui.pin = t.dataset.id; render(); break;
         case 'toggle-friends': ui.friendsOnly = !ui.friendsOnly; ui.pin = null; render(); break;
         case 'toggle-new-here': ui.newHereOnly = !ui.newHereOnly; ui.pin = null; render(); break;
-        case 'clear': ui.cat = 'all'; ui.lang = 'any'; ui.country = 'any'; ui.dist = 'any'; ui.search = ''; ui.friendsOnly = false; ui.newHereOnly = false; render(); break;
+        case 'clear':
+          ui.cat = 'all';
+          ui.lang = 'any';
+          ui.country = state.authenticated && state.me?.country ? state.me.country : 'any';
+          ui.countryPicked = false;
+          ui.dist = 'any';
+          ui.search = '';
+          ui.friendsOnly = false;
+          ui.newHereOnly = false;
+          render();
+          break;
+        case 'all-countries': ui.country = 'any'; ui.countryPicked = true; ui.pin = null; render(); break;
         case 'start-with': ui.startCat = ui.cat !== 'all' ? ui.cat : null; break;
         case 'open-chat': ui.toChat = true; break;
         case 'profile': openProfileSheet(t.dataset.uid); break;
@@ -229,6 +240,10 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
             break;
           }
           mergeState(await api('/api/me', { method: 'PATCH', body: JSON.stringify(patch) }));
+          if (step === 1) {
+            ui.country = state.me?.country || ui.country;
+            ui.countryPicked = false;
+          }
           ui.onboarding = step + 1;
           renderOnboarding();
           break;

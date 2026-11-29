@@ -358,12 +358,14 @@ async function loadState() {
   const res = await api('/api/state');
   mergeState(res);
   if (state.authenticated && state.me) {
+    if (!ui.countryPicked) ui.country = state.me.country || 'Germany';
     connectEvents(handleLiveUpdate);
     if (!state.me.onboardingCompleted) {
       ui.onboarding = 1;
       renderOnboarding();
     }
   } else {
+    if (!ui.countryPicked) ui.country = 'any';
     disconnectEvents();
   }
   render();

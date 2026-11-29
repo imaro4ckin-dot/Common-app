@@ -133,7 +133,14 @@ export function discoverView() {
     ? `<button type="button" class="btn ${myWish ? 'btn-going' : 'btn-secondary'}" data-act="wish" data-cat="${ui.cat}" data-area="any">${svg('heart', 16)}${myWish ? 'Wished for' : 'Wish for this'}${wishCount > 0 ? ` · ${wishCount}` : ''}</button>`
     : '';
 
-  const empty = `<div class="panel empty"><h2>No groups match yet</h2><p class="muted">Try another search, switch country, or widen the distance. Or start the first group in your city.</p><div class="actions"><button type="button" class="btn btn-secondary" data-act="clear">Clear filters</button><a class="btn btn-primary" href="#start-group" data-act="start-with">${svg('plus', 16)}Start a group</a>${wishBtn}</div></div>`;
+  const hasNarrowFilter = Boolean(ui.search || ui.cat !== 'all' || ui.lang !== 'any' || ui.dist !== 'any' || ui.friendsOnly || ui.newHereOnly);
+  const emptyHeading = !hasNarrowFilter && ui.country !== 'any'
+    ? `No groups in ${esc(ui.country)} yet`
+    : 'No groups match yet';
+  const allCountriesBtn = ui.country !== 'any'
+    ? '<button type="button" class="btn btn-secondary" data-act="all-countries">Show all countries</button>'
+    : '';
+  const empty = `<div class="panel empty"><h2>${emptyHeading}</h2><p class="muted">Try another search, switch country, or widen the distance. Or start the first group in your city.</p><div class="actions"><button type="button" class="btn btn-secondary" data-act="clear">Clear filters</button>${allCountriesBtn}<a class="btn btn-primary" href="#start-group" data-act="start-with">${svg('plus', 16)}Start a group</a>${wishBtn}</div></div>`;
 
   let body;
   if (ui.view === 'map') {

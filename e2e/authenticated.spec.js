@@ -99,8 +99,16 @@ test.describe('authenticated user journeys', () => {
 
     await expect(ob).toBeHidden();
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Tokyo, Japan');
+    await expect(page.locator('#f-country')).toHaveValue('Japan');
+    await expect(page.getByText('Shibuya Dusk Photo Walk')).toBeVisible();
+    await expect(page.getByText('Easy Tuesday Run')).toHaveCount(0);
+
+    await page.locator('#f-country').selectOption('any');
+    await expect(page.getByText('Easy Tuesday Run')).toBeVisible();
+
     await page.reload();
     await expect(ob).toBeHidden();
+    await expect(page.locator('#f-country')).toHaveValue('Japan');
     expect(problems).toEqual([]);
   });
 
@@ -210,6 +218,10 @@ test.describe('authenticated user journeys', () => {
     await expect(page.locator('#p-country')).toHaveValue('Russia');
     await expect(page.locator('#p-city')).toHaveValue('Moscow');
     await expect(page.locator('#p-intro')).toHaveValue(savedIntro);
+
+    await page.goto('/#discover');
+    await expect(page.locator('#f-country')).toHaveValue('Russia');
+    await expect(page.getByText('Easy Tuesday Run')).toHaveCount(0);
     expect(problems).toEqual([]);
   });
 });

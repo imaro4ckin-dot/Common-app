@@ -181,6 +181,21 @@ export function renderDmSheet(uid, prefill = '') {
   const p = person(uid);
   if (!p || !state.me) return;
   const thread = state.dms?.[uid]?.messages || [];
+  const itemsHtml = thread.length
+    ? thread.map(m => {
+        const mine = m.from === state.me.id;
+        return `<li class="msg${mine ? ' msg-me' : ''}">${mine ? '' : avatar(m.from)}<div><div class="msg-head">${mine ? '' : `<span class="msg-name">${esc(p.name)}</span>`}<span class="msg-time">${esc(relTime(m.ts))}</span></div><div class="bubble">${esc(m.text)}</div></div></li>`;
+      }).join('')
+    : `<li class="msg-sys">Say hello to ${esc(p.name)}! Messages here are private between you two.</li>`;
+
+  const existingForm = document.getElementById('dm-form');
+  const existingList = document.getElementById('dm-list');
+  if (!prefill && existingForm?.dataset?.uid === uid && existingList) {
+    existingList.innerHTML = itemsHtml;
+    existingList.scrollTop = existingList.scrollHeight;
+    return;
+  }
+
   const prevInput = document.getElementById('dm-input')?.value;
   const draft = prefill || prevInput || '';
   document.getElementById('sheet-title').textContent = `Message ${p.name}`;
@@ -191,12 +206,7 @@ export function renderDmSheet(uid, prefill = '') {
       </button>
     </div>
     <ol class="chat-list dm-list" id="dm-list" aria-label="Direct messages">
-      ${thread.length
-        ? thread.map(m => {
-            const mine = m.from === state.me.id;
-            return `<li class="msg${mine ? ' msg-me' : ''}">${mine ? '' : avatar(m.from)}<div><div class="msg-head">${mine ? '' : `<span class="msg-name">${esc(p.name)}</span>`}<span class="msg-time">${esc(relTime(m.ts))}</span></div><div class="bubble">${esc(m.text)}</div></div></li>`;
-          }).join('')
-        : `<li class="msg-sys">Say hello to ${esc(p.name)}! Messages here are private between you two.</li>`}
+      ${itemsHtml}
     </ol>
     <form class="composer" id="dm-form" data-uid="${esc(uid)}" autocomplete="off">
       <label class="sr-only" for="dm-input">Direct message</label>

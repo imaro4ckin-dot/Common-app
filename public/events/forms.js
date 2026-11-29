@@ -53,6 +53,7 @@ export function bindFormEvents({ route, render }) {
       return;
     }
     if (t.dataset?.filter) {
+      if (t.dataset.filter === 'country') ui.countryPicked = true;
       ui[t.dataset.filter] = t.value;
       ui.pin = null;
       render();
@@ -215,6 +216,8 @@ export function bindFormEvents({ route, render }) {
             onboardingCompleted: true
           })
         }));
+        ui.country = state.me?.country || 'any';
+        ui.countryPicked = false;
         render();
         toast('Profile updated. Suggestions refreshed.');
       } else if (f.id === 'report-form') {
