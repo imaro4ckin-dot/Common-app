@@ -6,10 +6,34 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
+  check:
+    name: Static checks & hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check syntax, ES module graph, assets & config hygiene
+        run: npm run check
+
+  test:
+    name: Unit, API & security tests (Node ${{ matrix.node-version }})
+    needs: check
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         node-version: ['22', '24']
     steps:
@@ -20,8 +44,41 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Check syntax & ES module graph
-        run: npm run check
+      - name: Run tests with coverage & JUnit report
+        run: >
+          node --test
+          --experimental-test-coverage
+          --test-coverage-lines=90
+          --test-coverage-branches=75
+          --test-coverage-functions=85
+          --test-coverage-include='src/**'
+          --test-coverage-include='public/countries.js'
+          --test-coverage-include='public/schedule.js'
+          --test-reporter=spec
+          --test-reporter-destination=stdout
+          --test-reporter=junit
+          --test-reporter-destination=test-results.xml
+          test/*.test.js
 
-      - name: Run test suite
-        run: npm test
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-node-${{ matrix.node-version }}
+          path: test-results.xml
+          retention-days: 14
+
+  smoke:
+    name: Live HTTP server smoke test
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run live HTTP & SQLite WAL smoke suite
+        run: npm run smoke
