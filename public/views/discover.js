@@ -162,5 +162,5 @@ export function discoverView() {
   const headLoc = state.me
     ? `${esc(state.me.city || 'Heidelberg')}, ${esc(state.me.country || 'Germany')}`
     : (ui.country !== 'any' ? esc(ui.country) : 'your city');
-  return `<div class="page-head-row"><div class="page-head"><h1 tabindex="-1">Find your people in ${headLoc}</h1><p class="lead">Small groups that meet every week, so new faces become familiar ones.</p></div><a class="btn btn-primary btn-sm" href="#start-group" data-act="start-with">${svg('plus', 16)}Start a group</a></div>${toolbar}${body}`;
+  return `<div class="page-head"><h1 tabindex="-1">Find your people in ${headLoc}</h1><p class="lead">Small groups that meet every week, so new faces become familiar ones.</p></div>${toolbar}${body}`;
 }

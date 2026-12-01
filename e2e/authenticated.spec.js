@@ -74,6 +74,28 @@ function uniqueId(prefix, testInfo) {
   return `${prefix}-${testInfo.project.name.slice(0, 4)}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+async function assertTopbarNoOverlap(page) {
+  await expect(page.locator('#nav a.nav-start')).toBeVisible();
+  await expect(page.locator('#top-utils')).toBeVisible();
+  const rects = await page.evaluate(() => {
+    const start = document.querySelector('#nav a.nav-start')?.getBoundingClientRect();
+    const utils = document.querySelector('#top-utils')?.getBoundingClientRect();
+    const links = [...document.querySelectorAll('#nav a')].map(el => el.getBoundingClientRect());
+    return {
+      start: start ? { x: start.x, right: start.right, width: start.width } : null,
+      utils: utils ? { x: utils.x, right: utils.right, width: utils.width } : null,
+      links: links.map(r => ({ x: r.x, right: r.right, width: r.width }))
+    };
+  });
+  expect(rects.start).toBeTruthy();
+  expect(rects.utils).toBeTruthy();
+  expect(rects.start.right).toBeLessThanOrEqual(rects.utils.x + 1);
+  expect(rects.links.length).toBeGreaterThanOrEqual(5);
+  for (let i = 1; i < rects.links.length; i++) {
+    expect(rects.links[i - 1].right).toBeLessThanOrEqual(rects.links[i].x + 1);
+  }
+}
+
 test.describe('authenticated user journeys', () => {
   test('new user completes 3-step onboarding and lands on personalised Discover', async ({ page }, testInfo) => {
     const problems = watchPage(page);
@@ -123,6 +145,9 @@ test.describe('authenticated user journeys', () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
     expect(myGroupsOverflow, 'horizontal overflow on #my-groups').toBeLessThanOrEqual(1);
+    if (!testInfo.project.name.includes('mobile')) {
+      await assertTopbarNoOverlap(page);
+    }
     await page.locator('#main a[href="#start-group"]').click();
     await expect(page).toHaveURL(/#start-group$/);
     await expect(page.locator('#start-form')).toBeVisible();
@@ -199,7 +224,7 @@ test.describe('authenticated user journeys', () => {
   test('edits profile country, city, and intro and persists across reload', async ({ page }, testInfo) => {
     const problems = watchPage(page);
     const tok = uniqueId('e2e-new-prof', testInfo);
-    await signIn(page, { token: tok, name: 'E2E Profile User', email: `${tok}@example.com` });
+    await signIn(page, { token: tok, name: 'Иван Александрович Марочкин', email: `${tok}@example.com` });
 
     await page.goto('/');
     const skipBtn = page.locator('#onboarding [data-act="ob-skip"]');
@@ -229,6 +254,9 @@ test.describe('authenticated user journeys', () => {
     await page.goto('/#discover');
     await expect(page.locator('#f-country')).toHaveValue('Russia');
     await expect(page.getByText('Easy Tuesday Run')).toHaveCount(0);
+    if (!testInfo.project.name.includes('mobile')) {
+      await assertTopbarNoOverlap(page);
+    }
     expect(problems).toEqual([]);
   });
 });

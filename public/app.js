@@ -36,7 +36,6 @@ const NAV = [
   ['my-groups', 'users', 'My groups', 'Groups'],
   ['people', 'heart', 'People', 'People'],
   ['calendar', 'calendar', 'Calendar', 'Cal'],
-  ['profile', 'user', 'Profile', 'Profile'],
   ['start-group', 'plus', 'Start a group', 'Start']
 ];
 
@@ -84,13 +83,14 @@ function renderTopUtils() {
   const themeBtn = `<button type="button" class="notif-btn" data-act="toggle-theme" aria-label="Switch to ${dark ? 'light' : 'dark'} mode" title="Switch to ${dark ? 'light' : 'dark'} mode">${svg(dark ? 'sun' : 'moon', 18)}</button>`;
   if (state.authenticated && state.me) {
     const unread = (state.notifications || []).filter(n => !n.read).length;
+    const onProfile = route().name === 'profile';
     el.innerHTML = `
       ${themeBtn}
       <button type="button" class="notif-btn" data-act="notifications" aria-label="Notifications${unread ? `, ${unread} unread` : ''}">
         ${svg('bell', 18)}${unread ? `<span class="notif-badge">${unread}</span>` : ''}
       </button>
-      <a href="#profile" class="account-pill" aria-label="Your profile: ${esc(state.me.name)}">
-        ${avatar(state.me.id)}<span>${esc(state.me.name)}</span>
+      <a href="#profile" class="account-pill"${onProfile ? ' aria-current="page"' : ''} aria-label="Your profile: ${esc(state.me.name)}">
+        ${avatar(state.me.id)}<span class="account-name">${esc(state.me.name)}</span>
       </a>
       <button type="button" class="btn btn-secondary btn-sm" data-act="logout">Log out</button>`;
   } else {
