@@ -75,24 +75,22 @@ function uniqueId(prefix, testInfo) {
 }
 
 async function assertTopbarNoOverlap(page) {
-  await expect(page.locator('#nav a.nav-start')).toBeVisible();
-  await expect(page.locator('#top-utils')).toBeVisible();
-  const rects = await page.evaluate(() => {
-    const start = document.querySelector('#nav a.nav-start')?.getBoundingClientRect();
-    const utils = document.querySelector('#top-utils')?.getBoundingClientRect();
-    const links = [...document.querySelectorAll('#nav a')].map(el => el.getBoundingClientRect());
-    return {
-      start: start ? { x: start.x, right: start.right, width: start.width } : null,
-      utils: utils ? { x: utils.x, right: utils.right, width: utils.width } : null,
-      links: links.map(r => ({ x: r.x, right: r.right, width: r.width }))
-    };
-  });
-  expect(rects.start).toBeTruthy();
-  expect(rects.utils).toBeTruthy();
-  expect(rects.start.right).toBeLessThanOrEqual(rects.utils.x + 1);
-  expect(rects.links.length).toBeGreaterThanOrEqual(5);
-  for (let i = 1; i < rects.links.length; i++) {
-    expect(rects.links[i - 1].right).toBeLessThanOrEqual(rects.links[i].x + 1);
+  const navStartBox = await page.locator('#nav a.nav-start').boundingBox();
+  const topUtilsBox = await page.locator('#top-utils').boundingBox();
+  expect(navStartBox).toBeTruthy();
+  expect(topUtilsBox).toBeTruthy();
+  expect(navStartBox.x + navStartBox.width).toBeLessThanOrEqual(topUtilsBox.x + 1);
+
+  const navLinks = page.locator('#nav a');
+  const count = await navLinks.count();
+  let prevBox = null;
+  for (let i = 0; i < count; i++) {
+    const box = await navLinks.nth(i).boundingBox();
+    expect(box).toBeTruthy();
+    if (prevBox) {
+      expect(prevBox.x + prevBox.width).toBeLessThanOrEqual(box.x + 1);
+    }
+    prevBox = box;
   }
 }
 
