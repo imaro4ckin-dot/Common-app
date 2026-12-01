@@ -34,14 +34,17 @@ async function signIn(page, { token, name, email }) {
       status: 200,
       contentType: 'application/javascript; charset=utf-8',
       body: `window.auth0 = {
-        createAuth0Client: async () => ({
-          isAuthenticated: async () => true,
-          getUser: async () => (${JSON.stringify({ sub: `auth0|${token}`, name, email })}),
-          getTokenSilently: async () => ${JSON.stringify(token)},
-          handleRedirectCallback: async () => ({ appState: {} }),
-          loginWithRedirect: async () => {},
-          logout: () => {}
-        })
+        createAuth0Client: async (opts) => {
+          window.__auth0ClientOpts = opts;
+          return {
+            isAuthenticated: async () => true,
+            getUser: async () => (${JSON.stringify({ sub: `auth0|${token}`, name, email })}),
+            getTokenSilently: async () => ${JSON.stringify(token)},
+            handleRedirectCallback: async () => ({ appState: {} }),
+            loginWithRedirect: async () => {},
+            logout: () => {}
+          };
+        }
       };`
     })
   );
@@ -101,6 +104,10 @@ test.describe('authenticated user journeys', () => {
     await signIn(page, { token: tok, name: 'E2E Newcomer', email: `${tok}@example.com` });
 
     await page.goto('/');
+    const authOpts = await page.evaluate(() => window.__auth0ClientOpts);
+    expect(authOpts.cacheLocation).toBe('localstorage');
+    expect(authOpts.useRefreshTokens).toBe(true);
+    expect(authOpts.useRefreshTokensFallback).toBe(true);
     const ob = page.locator('#onboarding');
     await expect(ob).toBeVisible();
 
@@ -176,6 +183,19 @@ test.describe('authenticated user journeys', () => {
     await signIn(page, { token: 'e2e-tok-lena', name: 'Lena', email: 'lena@example.com' });
 
     await page.goto('/#group-run');
+    await page.evaluate(() => {
+      window.__copiedText = '';
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async text => { window.__copiedText = text; } }
+      });
+    });
+    await page.locator('[data-act="copy-invite-msg"]').click();
+    await expect(page.locator('#toast')).toContainText(/WhatsApp \/ Telegram/i);
+    const copiedInvite = await page.evaluate(() => window.__copiedText);
+    expect(copiedInvite).toContain('Easy Tuesday Run');
+    expect(copiedInvite).toContain('/g/run');
+
     const rsvpGoing = page.locator('#main [data-act="rsvp"][data-val="going"]').first();
     await expect(rsvpGoing).toBeVisible();
     await rsvpGoing.click();
@@ -280,6 +300,31 @@ test.describe('authenticated user journeys', () => {
     if (!testInfo.project.name.includes('mobile')) {
       await assertTopbarNoOverlap(page);
     }
+    expect(problems).toEqual([]);
+  });
+
+  test('deletes own account from Profile Account panel', async ({ page }, testInfo) => {
+    const problems = watchPage(page);
+    const tok = uniqueId('e2e-new-del', testInfo);
+    await signIn(page, { token: tok, name: 'Delete Me User', email: `${tok}@example.com` });
+
+    await page.goto('/');
+    await page.locator('#onboarding [data-act="ob-skip"]').click();
+    await expect(page.locator('#onboarding')).toBeHidden();
+
+    await page.goto('/#profile');
+    await expect(page.locator('#profile-form')).toBeVisible();
+
+    await page.locator('[data-act="delete-account-prompt"]').click();
+    await expect(page.locator('[data-act="delete-account-confirm"]')).toBeVisible();
+    await page.locator('[data-act="delete-account-cancel"]').click();
+    await expect(page.locator('[data-act="delete-account-prompt"]')).toBeVisible();
+
+    await page.locator('[data-act="delete-account-prompt"]').click();
+    await page.locator('[data-act="delete-account-confirm"]').click();
+    await expect(page.locator('#toast')).toContainText(/deleted/i);
+    await expect(page).toHaveURL(/#discover$/);
+    await expect(page.locator('#top-utils [data-act="login"]')).toBeVisible();
     expect(problems).toEqual([]);
   });
 });

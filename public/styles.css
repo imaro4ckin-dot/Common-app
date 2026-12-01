@@ -563,6 +563,7 @@ dialog.onboarding-dialog::backdrop { background: var(--backdrop); backdrop-filte
 .amount-row select { flex: 0 0 130px; }
 .amount-row input { flex: 1; min-width: 0; }
 .g-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.g-share-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .member-btns { display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; }
 
 .pinned-msg-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 10px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); border-left: 3px solid var(--accent); font-size: 14px; }

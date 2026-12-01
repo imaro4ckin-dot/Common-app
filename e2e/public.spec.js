@@ -38,6 +38,13 @@ test.describe('public discovery (signed out)', () => {
 
     await page.getByRole('button', { name: 'Clear filters' }).click();
     await expect(cards).toHaveCount(total);
+
+    await page.locator('#f-city').selectOption('Tokyo');
+    await expect(cards).toHaveCount(1);
+    await expect(cards.first()).toContainText('Shibuya Dusk Photo Walk');
+
+    await page.locator('#f-city').selectOption('any');
+    await expect(cards).toHaveCount(total);
   });
 
   test('opens a group detail page from a card', async ({ page }) => {

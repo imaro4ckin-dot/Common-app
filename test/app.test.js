@@ -906,3 +906,66 @@ test('avatars: uploads go to Supabase Storage, DB stores only the CDN URL, old o
     await db.close();
   }
 });
+
+test('DELETE /api/me deletes account, transfers co-hosted groups, removes solo groups and Storage avatar', async () => {
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
+  const removedUrls = [];
+  const avatarStore = createAvatarStore({
+    env: { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-key' },
+    fetchImpl: async (url, init) => {
+      if (init.method === 'DELETE') removedUrls.push(url);
+      return { ok: true, status: 200 };
+    }
+  });
+  const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens), avatarStore });
+  try {
+    // 1. Unauthenticated DELETE /api/me returns 401
+    const unauth = await invokeApp(app, { method: 'DELETE', url: '/api/me' });
+    assert.equal(unauth.status, 401);
+
+    // 2. Give 'lena' a Storage avatar, keep 'run' co-hosted by 'me', and create one solo-hosted group
+    const dataUrl = 'data:image/png;base64,' + Buffer.from('test-png-data-for-delete').toString('base64');
+    await invokeApp(app, { method: 'PATCH', url: '/api/me', token: 'tok-lena', body: { avatarUrl: dataUrl } });
+    const cohostRes = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/groups/run',
+      token: 'tok-lena',
+      body: { coHost: 'me' }
+    });
+    assert.equal(cohostRes.status, 200);
+    const soloRes = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups',
+      token: 'tok-lena',
+      body: {
+        name: 'Lena Solo Group',
+        cat: 'running',
+        date: '2026-12-06',
+        time: '10:00',
+        place: 'Neckarwiese',
+        area: 'Neuenheim',
+        lat: 49.416,
+        lng: 8.695
+      }
+    });
+    assert.equal(soloRes.status, 201);
+    const soloId = soloRes.data.id;
+
+    // 3. Delete account
+    const delRes = await invokeApp(app, { method: 'DELETE', url: '/api/me', token: 'tok-lena' });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.data.deleted, true);
+
+    assert.equal(removedUrls.length, 1);
+    assert.equal(await db.one("SELECT id FROM public.users WHERE id = 'lena'"), null);
+    assert.equal(await db.one('SELECT id FROM public.groups WHERE id = $1', [soloId]), null);
+
+    const cohosted = await db.one("SELECT host, co_host FROM public.groups WHERE id = 'run'");
+    assert.equal(cohosted.host, 'me');
+    assert.equal(cohosted.co_host, null);
+  } finally {
+    app.closeSse();
+    await db.close();
+  }
+});

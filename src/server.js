@@ -15,6 +15,7 @@ import {
 import {
   createDb,
   createNotification,
+  deleteUserAccount,
   generateInviteToken,
   getFullState,
   getPublicState,
@@ -391,6 +392,16 @@ export function createApp(db, opts = {}) {
 
         broadcast({ type: 'state_changed' });
         return json(res, 200, attachMeta(await getFullState(db, existing.id, nowTs)));
+      }
+
+      if (path === '/api/me' && method === 'DELETE') {
+        const { user } = await requireAuth(req);
+        const result = await deleteUserAccount(db, user.id);
+        if (result?.avatarUrl) {
+          await avatarStore.remove(result.avatarUrl).catch(() => false);
+        }
+        broadcast({ type: 'state_changed' });
+        return json(res, 200, { deleted: true });
       }
 
       if (path === '/api/me/calendar-token/rotate' && method === 'POST') {

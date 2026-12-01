@@ -53,7 +53,10 @@ export function bindFormEvents({ route, render }) {
       return;
     }
     if (t.dataset?.filter) {
-      if (t.dataset.filter === 'country') ui.countryPicked = true;
+      if (t.dataset.filter === 'country') {
+        ui.countryPicked = true;
+        ui.city = 'any';
+      }
       ui[t.dataset.filter] = t.value;
       ui.pin = null;
       render();
@@ -102,6 +105,7 @@ export function bindFormEvents({ route, render }) {
         const text = f.elements.text.value.trim();
         if (!text) return;
         mergeState(await api(`/api/groups/${encodeURIComponent(f.dataset.id)}/messages`, { method: 'POST', body: JSON.stringify({ text }) }));
+        f.elements.text.value = '';
         render();
         document.getElementById('chat-input')?.focus({ preventScroll: true });
       } else if (f.id === 'msg-edit-form') {
@@ -218,6 +222,7 @@ export function bindFormEvents({ route, render }) {
         }));
         ui.country = state.me?.country || 'any';
         ui.countryPicked = false;
+        ui.city = 'any';
         render();
         toast('Profile updated. Suggestions refreshed.');
       } else if (f.id === 'report-form') {

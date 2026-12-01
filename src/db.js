@@ -978,3 +978,16 @@ export async function getPublicState(db, nowTs = Date.now()) {
     notifications: []
   };
 }
+
+export async function deleteUserAccount(db, userId) {
+  const existing = await getUser(db, userId);
+  if (!existing) return null;
+  await db.query(
+    `UPDATE public.groups
+     SET host = co_host, co_host = NULL
+     WHERE host = $1 AND co_host IS NOT NULL AND co_host <> $1`,
+    [userId]
+  );
+  await db.query('DELETE FROM public.users WHERE id = $1', [userId]);
+  return { deleted: true, avatarUrl: existing.avatarUrl || '' };
+}

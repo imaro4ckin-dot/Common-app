@@ -21,6 +21,7 @@ import {
   person,
   personalCalUrls,
   state,
+  ui,
   when
 } from '../state.js';
 import { rsvpSeg } from './group.js';
@@ -161,7 +162,15 @@ export function profileView() {
         ${authUser?.email ? `<p class="muted" style="margin:8px 0 0">${esc(authUser.email)}</p>` : ''}
         <div class="form-actions" style="margin-top:12px">
           <button type="button" class="btn btn-secondary btn-sm" data-act="logout">Log out</button>
+          ${!ui.deleteAccountConfirm ? `<button type="button" class="btn btn-secondary btn-sm danger-link" data-act="delete-account-prompt">${svg('trash', 14)}Delete account</button>` : ''}
         </div>
+        ${ui.deleteAccountConfirm ? `<div class="auth-banner" role="alert" style="margin:12px 0 0;flex-direction:column;align-items:flex-start">
+          <span><strong>Delete your account?</strong> This permanently removes your profile, memberships, DMs, and solo-hosted groups (co-hosted groups transfer to your co-host).</span>
+          <div class="form-actions">
+            <button type="button" class="btn btn-sm danger-btn" data-act="delete-account-confirm">Yes, delete my account</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-act="delete-account-cancel">Cancel</button>
+          </div>
+        </div>` : ''}
       </section>
       <section class="panel"><div class="h-row"><h2>Familiar faces (${friendList.length})</h2><span class="muted">${me.meetupsAttended || 0} meetups attended</span></div>
         ${friendList.length

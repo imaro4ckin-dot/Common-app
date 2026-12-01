@@ -39,7 +39,9 @@ export async function initAuth() {
     client = await window.auth0.createAuth0Client({
       domain: config.domain,
       clientId: config.clientId,
-      cacheLocation: 'memory',
+      cacheLocation: 'localstorage',
+      useRefreshTokens: true,
+      useRefreshTokensFallback: true,
       authorizationParams: buildAuthorizationParams()
     });
 

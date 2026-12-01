@@ -1,9 +1,12 @@
 import { clearAuthError, login, logout } from '../auth.js';
 import { api, connectEvents, disconnectEvents } from '../api.js';
+import { CATS } from '../icons.js';
 import { geocodePlace } from '../map.js';
 import {
   byId,
+  cost,
   fmt,
+  formatLocation,
   isBlocked,
   isFriend,
   isOnWaitlist,
@@ -13,7 +16,8 @@ import {
   person,
   personalCalUrls,
   state,
-  ui
+  ui,
+  when
 } from '../state.js';
 import {
   browserAlertsEnabled,
@@ -68,13 +72,14 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
           ui.lang = 'any';
           ui.country = state.authenticated && state.me?.country ? state.me.country : 'any';
           ui.countryPicked = false;
+          ui.city = 'any';
           ui.dist = 'any';
           ui.search = '';
           ui.friendsOnly = false;
           ui.newHereOnly = false;
           render();
           break;
-        case 'all-countries': ui.country = 'any'; ui.countryPicked = true; ui.pin = null; render(); break;
+        case 'all-countries': ui.country = 'any'; ui.countryPicked = true; ui.city = 'any'; ui.pin = null; render(); break;
         case 'start-with': ui.startCat = ui.cat !== 'all' ? ui.cat : null; break;
         case 'open-chat': ui.toChat = true; break;
         case 'profile': openProfileSheet(t.dataset.uid); break;
@@ -110,6 +115,27 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
             : `${location.origin}/g/${encodeURIComponent(g.id)}`;
           await navigator.clipboard?.writeText(link).catch(() => {});
           toast(g.friendsOnly ? 'Private invite link copied.' : 'Share link copied.');
+          break;
+        }
+        case 'copy-invite-msg': {
+          if (!g) break;
+          const link = g.friendsOnly && g.inviteToken
+            ? `${location.origin}/g/${encodeURIComponent(g.id)}?invite=${encodeURIComponent(g.inviteToken)}`
+            : `${location.origin}/g/${encodeURIComponent(g.id)}`;
+          const spotsLeft = Math.max(0, g.size - g.members.length);
+          const spotsLine = spotsLeft > 0
+            ? `${spotsLeft} ${spotsLeft === 1 ? 'spot' : 'spots'} left`
+            : 'Waitlist open';
+          const nextDate = fmt(nextSession(g), { weekday: 'short', day: 'numeric', month: 'short' });
+          const msg = [
+            `${g.name} (${CATS[g.cat]?.label || 'Meetup'})`,
+            `When: ${nextDate} · ${g.time} (${when(g)})`,
+            `Where: ${formatLocation(g.place, g.area, g.city)}`,
+            `Group: ${g.members.length}/${g.size} (${spotsLine}) · ${cost(g)}`,
+            `Join / RSVP: ${link}`
+          ].join('\n');
+          await navigator.clipboard?.writeText(msg).catch(() => {});
+          toast('Invite message copied for WhatsApp / Telegram.');
           break;
         }
         case 'rotate-invite': {
@@ -243,6 +269,7 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
           if (step === 1) {
             ui.country = state.me?.country || ui.country;
             ui.countryPicked = false;
+            ui.city = 'any';
           }
           ui.onboarding = step + 1;
           renderOnboarding();
@@ -507,9 +534,31 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
           break;
         }
 
+        case 'delete-account-prompt':
+          ui.deleteAccountConfirm = true;
+          render();
+          break;
+        case 'delete-account-cancel':
+          ui.deleteAccountConfirm = false;
+          render();
+          break;
+        case 'delete-account-confirm':
+          await api('/api/me', { method: 'DELETE' });
+          ui.deleteAccountConfirm = false;
+          disconnectEvents();
+          logout();
+          mergeState(await api('/api/state'));
+          ui.country = 'any';
+          ui.countryPicked = false;
+          ui.city = 'any';
+          location.hash = 'discover';
+          render();
+          toast('Your account and data have been deleted.');
+          break;
+
         case 'reset':
           mergeState(await api('/api/reset', { method: 'POST' }));
-          Object.assign(ui, { cat: 'all', lang: 'any', dist: 'any', sort: 'suggested', friendsOnly: false, newHereOnly: false, view: 'list', pin: null, leave: false, plan: false, editHostNotes: false });
+          Object.assign(ui, { cat: 'all', lang: 'any', city: 'any', dist: 'any', sort: 'suggested', friendsOnly: false, newHereOnly: false, view: 'list', pin: null, leave: false, plan: false, editHostNotes: false, deleteAccountConfirm: false });
           resetLastKey();
           connectEvents(onLiveUpdate || render);
           render();

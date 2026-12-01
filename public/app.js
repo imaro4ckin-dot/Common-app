@@ -126,6 +126,7 @@ function render() {
     ui.plan = false;
     ui.editHostNotes = false;
     ui.deleteConfirm = false;
+    ui.deleteAccountConfirm = false;
     ui.kickConfirm = null;
     ui.editingMsgId = null;
   }
@@ -178,8 +179,13 @@ function render() {
         : r.name === 'start-group' ? startView()
         : discoverView();
 
+  const savedChatDraft = !changed ? (document.getElementById('chat-input')?.value || '') : '';
   cleanupAllMaps();
   main.innerHTML = authBanner + viewHtml;
+  if (savedChatDraft) {
+    const ci = document.getElementById('chat-input');
+    if (ci) ci.value = savedChatDraft;
+  }
 
   document.title = r.name === 'group' ? `${r.g.name} · Common` : 'Common';
   if (r.name === 'start-group' && state.authenticated) updatePreview();
@@ -348,7 +354,10 @@ function handleLiveUpdate(res) {
         .catch(() => {});
     }
   }
-  if (document.querySelector('#start-form, #edit-form, #profile-form, #msg-edit-form, #plan-form, #host-notes-form')) {
+  if (
+    document.querySelector('#start-form, #edit-form, #profile-form, #msg-edit-form, #plan-form, #host-notes-form')
+    || document.getElementById('chat-input')?.value?.trim()
+  ) {
     renderTopUtils();
     return;
   }
@@ -366,7 +375,10 @@ async function loadState() {
       renderOnboarding();
     }
   } else {
-    if (!ui.countryPicked) ui.country = 'any';
+    if (!ui.countryPicked) {
+      ui.country = 'any';
+      ui.city = 'any';
+    }
     disconnectEvents();
   }
   render();

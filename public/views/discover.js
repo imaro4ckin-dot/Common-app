@@ -63,6 +63,7 @@ export function filtered() {
     if (ui.cat !== 'all' && g.cat !== ui.cat) return false;
     if (ui.lang !== 'any' && !g.lang.includes(ui.lang)) return false;
     if (ui.country !== 'any' && (g.country || 'Germany') !== ui.country) return false;
+    if (ui.city !== 'any' && (g.city || 'Heidelberg').toLowerCase() !== ui.city.toLowerCase()) return false;
     if (ui.dist !== 'any' && g.distKm > Number(ui.dist)) return false;
     if (ui.friendsOnly && !g.friendsOnly && friendCount(g) === 0) return false;
     if (ui.newHereOnly && newCount(g) === 0) return false;
@@ -91,6 +92,19 @@ function countryFilterOptions() {
     <optgroup label="All countries">${allOthers.map(c => `<option value="${esc(c)}"${ui.country === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</optgroup>`;
 }
 
+function cityFilterOptions() {
+  const pool = ui.country === 'any'
+    ? state.groups
+    : state.groups.filter(g => (g.country || 'Germany') === ui.country);
+  const cities = [...new Set(pool.map(g => (g.city || 'Heidelberg').trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  if (ui.city !== 'any' && !cities.some(c => c.toLowerCase() === ui.city.toLowerCase())) {
+    ui.city = 'any';
+  }
+  return `<option value="any"${ui.city === 'any' ? ' selected' : ''}>All cities</option>`
+    + cities.map(c => `<option value="${esc(c)}"${ui.city.toLowerCase() === c.toLowerCase() ? ' selected' : ''}>${esc(c)}</option>`).join('');
+}
+
 export function discoverView() {
   const list = filtered();
   const mine = joinedGroups();
@@ -113,6 +127,7 @@ export function discoverView() {
         <input type="search" id="discover-search" data-key="f-search" placeholder="Search name, place, city, country…" value="${esc(ui.search || '')}">
       </label>
       <label class="select"><span class="sr-only">Country</span><select id="f-country" data-filter="country" data-key="f-country">${countryFilterOptions()}</select></label>
+      <label class="select"><span class="sr-only">City</span><select id="f-city" data-filter="city" data-key="f-city">${cityFilterOptions()}</select></label>
       <label class="select"><span class="sr-only">Sort</span><select id="f-sort" data-filter="sort" data-key="f-sort">${opts(state.authenticated ? [['suggested', 'Suggested for you'], ['closest', 'Closest first']] : [['closest', 'Closest first']], state.authenticated ? ui.sort : 'closest')}</select></label>
       <label class="select"><span class="sr-only">Language</span><select id="f-lang" data-filter="lang" data-key="f-lang">${opts([['any', 'Any language'], ...LANGS.map(l => [l, l])], ui.lang)}</select></label>
       <label class="select"><span class="sr-only">Distance</span><select id="f-dist" data-filter="dist" data-key="f-dist">${opts([['any', 'Any distance'], ['1', 'Within 1 km'], ['2', 'Within 2 km'], ['3', 'Within 3 km'], ['10', 'Within 10 km'], ['50', 'Within 50 km']], ui.dist)}</select></label>
@@ -123,8 +138,10 @@ export function discoverView() {
   const sortSummary = state.authenticated && ui.sort === 'suggested'
     ? 'ranked by your interests & availability'
     : 'closest to ' + esc(state.me?.area || 'Heidelberg');
-  const countryTag = ui.country !== 'any' ? ` in ${esc(ui.country)}` : '';
-  const line = `<div class="result-line"><span>${list.length} ${list.length === 1 ? 'group' : 'groups'}${ui.cat !== 'all' ? ' for ' + CATS[ui.cat].label.toLowerCase() : ''}${countryTag} · ${sortSummary}</span></div>`;
+  const locationTag = ui.city !== 'any'
+    ? ` in ${esc(ui.city)}${ui.country !== 'any' ? `, ${esc(ui.country)}` : ''}`
+    : (ui.country !== 'any' ? ` in ${esc(ui.country)}` : '');
+  const line = `<div class="result-line"><span>${list.length} ${list.length === 1 ? 'group' : 'groups'}${ui.cat !== 'all' ? ' for ' + CATS[ui.cat].label.toLowerCase() : ''}${locationTag} · ${sortSummary}</span></div>`;
 
   const wishKey = ui.cat;
   const wishCount = ui.cat !== 'all' ? (state.wishCounts?.[wishKey] || 0) : 0;
@@ -133,7 +150,7 @@ export function discoverView() {
     ? `<button type="button" class="btn ${myWish ? 'btn-going' : 'btn-secondary'}" data-act="wish" data-cat="${ui.cat}" data-area="any">${svg('heart', 16)}${myWish ? 'Wished for' : 'Wish for this'}${wishCount > 0 ? ` · ${wishCount}` : ''}</button>`
     : '';
 
-  const hasNarrowFilter = Boolean(ui.search || ui.cat !== 'all' || ui.lang !== 'any' || ui.dist !== 'any' || ui.friendsOnly || ui.newHereOnly);
+  const hasNarrowFilter = Boolean(ui.search || ui.cat !== 'all' || ui.lang !== 'any' || ui.city !== 'any' || ui.dist !== 'any' || ui.friendsOnly || ui.newHereOnly);
   const emptyHeading = !hasNarrowFilter && ui.country !== 'any'
     ? `No groups in ${esc(ui.country)} yet`
     : 'No groups match yet';

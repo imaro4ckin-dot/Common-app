@@ -111,7 +111,10 @@ export function groupView(g) {
   const head = `<section class="panel g-head" style="--cat:${c.hue}">
     <div class="g-head-row">
       <div class="g-title"><span class="cat-tile lg">${svg(g.cat, 28)}</span><div><p class="g-kicker">${c.label} · ${g.distKm.toFixed(1)} km from you</p><h1 tabindex="-1">${esc(g.name)}</h1></div></div>
-      ${canShare ? `<button type="button" class="btn btn-secondary btn-sm" data-act="copy-invite" data-id="${g.id}">${svg('share', 15)}${g.friendsOnly ? 'Copy invite link' : 'Share link'}</button>` : ''}
+      ${canShare ? `<div class="g-share-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-act="copy-invite" data-id="${g.id}">${svg('share', 15)}${g.friendsOnly ? 'Copy invite link' : 'Share link'}</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-act="copy-invite-msg" data-id="${g.id}">${svg('chat', 15)}Invite text</button>
+      </div>` : ''}
     </div>
     <p class="g-desc">${esc(g.desc)}</p>
     <div class="tags"><span class="tag">${svg('clock', 14)}${esc(when(g))}</span><span class="tag">${svg('globe', 14)}${esc(langBadge)}</span><span class="tag">${svg('euro', 14)}${esc(cost(g))}</span>${g.friendsOnly ? `<span class="badge-friend">${svg('heart', 12)}Friends only</span>` : ''}${nn ? `<span class="badge-new">${nn} new here</span>` : ''}</div>
