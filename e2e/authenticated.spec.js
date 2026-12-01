@@ -234,6 +234,31 @@ test.describe('authenticated user journeys', () => {
 
     await page.goto('/#profile');
     await expect(page.locator('#profile-form')).toBeVisible();
+    await expect(page.locator('#p-loc-map.leaflet-container')).toBeVisible({ timeout: 20_000 });
+    const profileLayoutCheck = await page.evaluate(() => {
+      const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      const fieldsets = [...document.querySelectorAll('#profile-form fieldset')];
+      const fsGap = fieldsets.length >= 2
+        ? fieldsets[1].getBoundingClientRect().top - fieldsets[0].getBoundingClientRect().bottom
+        : 0;
+      const mapEl = document.getElementById('p-loc-map');
+      const topbarEl = document.querySelector('.topbar');
+      const mapStyle = mapEl ? getComputedStyle(mapEl) : null;
+      const topbarStyle = topbarEl ? getComputedStyle(topbarEl) : null;
+      return {
+        overflow,
+        fsCount: fieldsets.length,
+        fsGap,
+        mapIsolation: mapStyle?.isolation || '',
+        mapZ: Number(mapStyle?.zIndex || 0),
+        topbarZ: Number(topbarStyle?.zIndex || 0)
+      };
+    });
+    expect(profileLayoutCheck.overflow, 'horizontal overflow on #profile').toBeLessThanOrEqual(1);
+    expect(profileLayoutCheck.fsCount).toBeGreaterThanOrEqual(2);
+    expect(profileLayoutCheck.fsGap).toBeGreaterThanOrEqual(12);
+    expect(profileLayoutCheck.mapIsolation).toBe('isolate');
+    expect(profileLayoutCheck.mapZ).toBeLessThan(profileLayoutCheck.topbarZ);
 
     const savedIntro = `Exploring meetups from Moscow (${testInfo.project.name})`;
     await page.locator('#p-country').selectOption('Russia');

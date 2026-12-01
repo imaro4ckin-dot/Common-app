@@ -155,25 +155,27 @@ export function profileView() {
       </fieldset>
       <div class="form-actions"><button class="btn btn-primary" type="submit">Save profile</button></div>
     </form>
-    <section class="panel"><div class="h-row"><h2>Familiar faces (${friendList.length})</h2><span class="muted">${me.meetupsAttended || 0} meetups attended</span></div>
-      ${friendList.length
-        ? `<ul class="members">${friendList.map(f => {
-            const dmUnread = getUnreadDmsFrom(f.id);
-            return `<li class="member"><button type="button" class="member-btn" data-act="profile" data-uid="${f.id}">${avatar(f.id)}<span class="member-text"><strong>${esc(f.name)}${f.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}</strong><span>${esc(f.since)} · ${esc(f.area)}${f.metCount ? ` · Met ${f.metCount}×` : ''}</span></span></button><span class="member-btns"><button type="button" class="btn btn-secondary btn-sm" data-act="open-dm" data-uid="${f.id}">${svg('chat', 14)}Message${dmUnread ? `<span class="unread-badge">${dmUnread}</span>` : ''}</button><button type="button" class="btn btn-secondary btn-sm" data-act="toggle-friend" data-uid="${f.id}">Remove</button></span></li>`;
-          }).join('')}</ul>`
-        : '<p class="note">Click any member or host on a group page to add them as a familiar face.</p>'}
-    </section>
-    ${blockedList.length ? `<section class="panel">
-      <div class="h-row"><h2>Blocked users (${blockedList.length})</h2><span class="muted">Their chat messages are hidden from you</span></div>
-      <ul class="members">${blockedList.map(b => `<li class="member"><span class="member-btn">${avatar(b.id)}<span class="member-text"><strong>${esc(b.name)}</strong><span>${esc(b.city || 'Heidelberg')}, ${esc(b.country || 'Germany')}</span></span></span><button type="button" class="btn btn-secondary btn-sm" data-act="toggle-block" data-uid="${b.id}">Unblock</button></li>`).join('')}</ul>
-    </section>` : ''}
-    <section class="panel">
-      <div class="h-row"><h2>Account</h2><span class="muted">Signed in with Auth0</span></div>
-      ${authUser?.email ? `<p class="muted" style="margin:8px 0 0">${esc(authUser.email)}</p>` : ''}
-      <div class="form-actions" style="margin-top:12px">
-        <button type="button" class="btn btn-secondary btn-sm" data-act="logout">Log out</button>
-      </div>
-    </section>
+    <aside class="profile-side">
+      <section class="panel">
+        <div class="h-row"><h2>Account</h2><span class="muted">Signed in with Auth0</span></div>
+        ${authUser?.email ? `<p class="muted" style="margin:8px 0 0">${esc(authUser.email)}</p>` : ''}
+        <div class="form-actions" style="margin-top:12px">
+          <button type="button" class="btn btn-secondary btn-sm" data-act="logout">Log out</button>
+        </div>
+      </section>
+      <section class="panel"><div class="h-row"><h2>Familiar faces (${friendList.length})</h2><span class="muted">${me.meetupsAttended || 0} meetups attended</span></div>
+        ${friendList.length
+          ? `<ul class="members">${friendList.map(f => {
+              const dmUnread = getUnreadDmsFrom(f.id);
+              return `<li class="member"><button type="button" class="member-btn" data-act="profile" data-uid="${f.id}">${avatar(f.id)}<span class="member-text"><strong>${esc(f.name)}${f.verified ? `<span class="badge-verified">${svg('shield', 11)}Verified</span>` : ''}</strong><span>${esc(f.since)} · ${esc(f.area)}${f.metCount ? ` · Met ${f.metCount}×` : ''}</span></span></button><span class="member-btns"><button type="button" class="btn btn-secondary btn-sm" data-act="open-dm" data-uid="${f.id}">${svg('chat', 14)}Message${dmUnread ? `<span class="unread-badge">${dmUnread}</span>` : ''}</button><button type="button" class="btn btn-secondary btn-sm" data-act="toggle-friend" data-uid="${f.id}">Remove</button></span></li>`;
+            }).join('')}</ul>`
+          : '<p class="note">Click any member or host on a group page to add them as a familiar face.</p>'}
+      </section>
+      ${blockedList.length ? `<section class="panel">
+        <div class="h-row"><h2>Blocked users (${blockedList.length})</h2><span class="muted">Their chat messages are hidden from you</span></div>
+        <ul class="members">${blockedList.map(b => `<li class="member"><span class="member-btn">${avatar(b.id)}<span class="member-text"><strong>${esc(b.name)}</strong><span>${esc(b.city || 'Heidelberg')}, ${esc(b.country || 'Germany')}</span></span></span><button type="button" class="btn btn-secondary btn-sm" data-act="toggle-block" data-uid="${b.id}">Unblock</button></li>`).join('')}</ul>
+      </section>` : ''}
+    </aside>
   </div>`;
 }
 
