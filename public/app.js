@@ -33,10 +33,11 @@ import { bindFormEvents } from './events/forms.js';
 
 const NAV = [
   ['discover', 'compass', 'Discover', 'Discover'],
-  ['my-groups', 'users', 'My groups', 'My groups'],
+  ['my-groups', 'users', 'My groups', 'Groups'],
   ['people', 'heart', 'People', 'People'],
-  ['calendar', 'calendar', 'Calendar', 'Calendar'],
-  ['profile', 'user', 'Profile', 'Profile']
+  ['calendar', 'calendar', 'Calendar', 'Cal'],
+  ['profile', 'user', 'Profile', 'Profile'],
+  ['start-group', 'plus', 'Start a group', 'Start']
 ];
 
 const main = document.getElementById('main');

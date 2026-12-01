@@ -57,7 +57,10 @@ export function myGroupsView() {
       </section>`
     : '';
 
-  return `<div class="page-head"><h1 tabindex="-1">Your week</h1><p class="lead">Who's coming to your next meetups, and where to find them.</p></div>${mine.length ? `<div class="hub">${cards}</div>` : emptyMine}${waitlistSection}`;
+  const startBtn = mine.length
+    ? `<a class="btn btn-primary btn-sm" href="#start-group">${svg('plus', 16)}Start a group</a>`
+    : '';
+  return `<div class="page-head-row"><div class="page-head"><h1 tabindex="-1">Your week</h1><p class="lead">Who's coming to your next meetups, and where to find them.</p></div>${startBtn}</div>${mine.length ? `<div class="hub">${cards}</div>` : emptyMine}${waitlistSection}`;
 }
 
 export function calendarView() {

@@ -117,7 +117,14 @@ test.describe('authenticated user journeys', () => {
     await signIn(page, { token: 'e2e-tok-me', name: 'Alex', email: 'me@example.com' });
 
     const groupName = `Moscow Walk ${testInfo.project.name} ${Date.now()}`;
-    await page.goto('/#start-group');
+    await page.goto('/#my-groups');
+    await expect(page.locator('#main .hub-card').first()).toBeVisible();
+    const myGroupsOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(myGroupsOverflow, 'horizontal overflow on #my-groups').toBeLessThanOrEqual(1);
+    await page.locator('#main a[href="#start-group"]').click();
+    await expect(page).toHaveURL(/#start-group$/);
     await expect(page.locator('#start-form')).toBeVisible();
     await expect(page.locator('#s-loc-map.leaflet-container')).toBeVisible({ timeout: 20_000 });
 
