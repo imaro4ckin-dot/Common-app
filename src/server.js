@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createAiConcierge } from './ai.js';
 import { AREAS, CATS, LANGS, LANG_LEVELS, ymd } from './data.js';
 import {
   AuthError,
@@ -145,6 +146,7 @@ export function createApp(db, opts = {}) {
   const logger = typeof opts.logger === 'function' ? opts.logger : null;
   const trustProxy = String(env.TRUST_PROXY || '').toLowerCase() === 'true';
   const avatarStore = opts.avatarStore || createAvatarStore({ env });
+  const aiConcierge = opts.aiConcierge || createAiConcierge({ env, fetchImpl: opts.fetchImpl });
 
   const rateCfg = opts.rateLimit === false
     ? null
@@ -177,7 +179,8 @@ export function createApp(db, opts = {}) {
     return {
       ...payload,
       allowDemoReset,
-      auth: { configured: authConfig.configured }
+      auth: { configured: authConfig.configured },
+      ai: { configured: Boolean(aiConcierge.enabled) }
     };
   }
 
@@ -414,6 +417,29 @@ export function createApp(db, opts = {}) {
         const { user } = await requireAuth(req);
         await db.query('UPDATE public.notifications SET read = TRUE WHERE user_id = $1', [user.id]);
         return json(res, 200, attachMeta(await getFullState(db, user.id, nowTs)));
+      }
+
+      if (path === '/api/ai/concierge' && method === 'POST') {
+        const body = await readBody(req);
+        const query = typeof body.query === 'string' ? body.query.trim().slice(0, 240) : '';
+        if (!query) {
+          return json(res, 400, { error: 'Tell us what kind of group you are looking for.' });
+        }
+        const country = typeof body.country === 'string' ? body.country.trim().slice(0, 60) : '';
+        const city = typeof body.city === 'string' ? body.city.trim().slice(0, 60) : '';
+        const auth = await optionalAuth(req);
+        let groups;
+        let me = null;
+        if (auth) {
+          const full = await getFullState(db, auth.user.id, nowTs);
+          groups = full.groups;
+          me = full.me;
+        } else {
+          const pub = await getPublicState(db, nowTs);
+          groups = pub.groups;
+        }
+        const result = await aiConcierge.recommend({ query, groups, me, country, city });
+        return json(res, 200, result);
       }
 
       // Personal calendar subscription feed (.ics) authenticated by per-user calendar token

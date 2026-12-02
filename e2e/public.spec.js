@@ -54,6 +54,24 @@ test.describe('public discovery (signed out)', () => {
     await expect(page.getByRole('heading', { name: /Shibuya Dusk Photo Walk/ }).first()).toBeVisible();
   });
 
+  test('AI Discover Concierge recommends matching groups without CSP errors or overflow', async ({ page }) => {
+    const problems = watchPage(page);
+    await page.goto('/');
+    await expect(page.locator('#ai-concierge-form')).toBeVisible();
+    await page.locator('#ai-query').fill('free running in Heidelberg');
+    await page.locator('#ai-concierge-form button[type="submit"]').click();
+
+    await expect(page.locator('.ai-reply')).toBeVisible();
+    const recLink = page.locator('.ai-rec-card', { hasText: 'Easy Tuesday Run' });
+    await expect(recLink).toBeVisible();
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, 'horizontal overflow after AI recommendation').toBeLessThanOrEqual(1);
+    expect(problems).toEqual([]);
+  });
+
   test('map view renders Leaflet without CSP violations', async ({ page }) => {
     const problems = watchPage(page);
     await page.goto('/');

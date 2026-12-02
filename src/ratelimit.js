@@ -51,6 +51,6 @@ export function classifyRequest(method, path) {
   if (!path.startsWith('/api/')) return null;
   if (path === '/api/health') return null;
   if (method === 'GET' || method === 'HEAD') return 'read';
-  if (method === 'POST' && (path === '/api/groups' || path === '/api/reports')) return 'heavy';
+  if (method === 'POST' && (path === '/api/groups' || path === '/api/reports' || path === '/api/ai/concierge')) return 'heavy';
   return 'write';
 }

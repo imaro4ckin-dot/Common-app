@@ -80,6 +80,29 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
           render();
           break;
         case 'all-countries': ui.country = 'any'; ui.countryPicked = true; ui.city = 'any'; ui.pin = null; render(); break;
+        case 'ai-prompt': {
+          const prompt = t.dataset.prompt || '';
+          ui.aiQuery = prompt;
+          const form = document.getElementById('ai-concierge-form');
+          const input = document.getElementById('ai-query');
+          if (input) input.value = prompt;
+          if (form) form.requestSubmit();
+          break;
+        }
+        case 'ai-clear':
+          ui.aiQuery = '';
+          ui.aiResult = null;
+          ui.aiError = '';
+          render();
+          break;
+        case 'ai-start-draft':
+          ui.aiDraft = ui.aiResult?.suggestedGroup ? { ...ui.aiResult.suggestedGroup } : null;
+          if (!state.authenticated) {
+            await login({ returnTo: '#start-group' });
+          } else {
+            location.hash = 'start-group';
+          }
+          break;
         case 'start-with': ui.startCat = ui.cat !== 'all' ? ui.cat : null; break;
         case 'open-chat': ui.toChat = true; break;
         case 'profile': openProfileSheet(t.dataset.uid); break;

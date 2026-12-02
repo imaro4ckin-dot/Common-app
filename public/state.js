@@ -19,6 +19,7 @@ export const state = {
   authenticated: false,
   allowDemoReset: false,
   auth: { configured: false },
+  ai: { configured: false },
   me: null,
   people: {},
   friends: [],
@@ -63,7 +64,12 @@ export const ui = {
   profileLat: null,
   profileLng: null,
   profileCoordsKey: '',
-  onboarding: null
+  onboarding: null,
+  aiQuery: '',
+  aiLoading: false,
+  aiResult: null,
+  aiError: '',
+  aiDraft: null
 };
 
 export function mergeState(res) {
@@ -71,6 +77,7 @@ export function mergeState(res) {
     authenticated: Boolean(res.authenticated && res.me),
     allowDemoReset: Boolean(res.allowDemoReset),
     auth: res.auth || { configured: false },
+    ai: res.ai || { configured: false },
     me: res.me || null,
     people: res.people || {},
     friends: res.friends || [],

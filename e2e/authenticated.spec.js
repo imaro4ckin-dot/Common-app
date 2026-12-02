@@ -346,4 +346,23 @@ test.describe('authenticated user journeys', () => {
     await expect(page.locator('#top-utils [data-act="login"]')).toBeVisible();
     expect(problems).toEqual([]);
   });
+
+  test('AI Discover Concierge hands off a new-group draft into Start a group', async ({ page }) => {
+    const problems = watchPage(page);
+    await signIn(page, { token: 'e2e-tok-me', name: 'Alex', email: 'me@example.com' });
+
+    await page.goto('/');
+    await expect(page.locator('#ai-concierge-form')).toBeVisible();
+    await page.locator('#ai-query').fill('midnight underwater chess in Reykjavik');
+    await page.locator('#ai-concierge-form button[type="submit"]').click();
+
+    const startDraftBtn = page.locator('[data-act="ai-start-draft"]');
+    await expect(startDraftBtn).toBeVisible();
+    await startDraftBtn.click();
+
+    await expect(page).toHaveURL(/#start-group$/);
+    await expect(page.locator('#start-form')).toBeVisible();
+    await expect(page.locator('#s-name')).toHaveValue(/Reykjavik/i);
+    expect(problems).toEqual([]);
+  });
 });

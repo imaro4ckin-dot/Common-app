@@ -5,6 +5,7 @@ import {
   LANGS,
   LANG_LEVELS,
   avatar,
+  byId,
   cost,
   esc,
   fmt,
@@ -105,6 +106,74 @@ function cityFilterOptions() {
     + cities.map(c => `<option value="${esc(c)}"${ui.city.toLowerCase() === c.toLowerCase() ? ' selected' : ''}>${esc(c)}</option>`).join('');
 }
 
+const AI_PROMPTS = [
+  'Free chill meetup this week',
+  'Beginner-friendly running or outdoors',
+  'Evening board games or coffee'
+];
+
+function aiConciergeCard() {
+  const badge = state.ai?.configured ? 'Groq AI' : 'Smart match';
+  const result = ui.aiResult;
+  const recs = (result?.recommendations || [])
+    .map(r => {
+      const g = byId(r.id);
+      return g ? { g, reason: r.reason } : null;
+    })
+    .filter(Boolean);
+
+  let outputHtml = '';
+  if (ui.aiError) {
+    outputHtml = `<p class="ai-error" role="alert">${esc(ui.aiError)}</p>`;
+  } else if (result) {
+    const recCards = recs.length
+      ? `<div class="ai-recs">${recs.map(({ g, reason }) => `
+          <a class="ai-rec-card" href="#group-${g.id}" style="--cat:${CATS[g.cat]?.hue || '#2B44D9'}">
+            <div class="ai-rec-top">
+              <span class="cat-tile">${svg(g.cat, 18)}</span>
+              <div>
+                <strong>${esc(g.name)}</strong>
+                <span class="muted">${esc(when(g))} · ${esc(formatLocation(g.place, g.city || g.area, g.country))}</span>
+              </div>
+            </div>
+            <p class="ai-reason">${svg('spark', 13)}${esc(reason)}</p>
+          </a>`).join('')}</div>`
+      : '';
+    const draft = result.suggestedGroup;
+    const draftHtml = draft
+      ? `<div class="ai-draft-card">
+          <div>
+            <strong>${esc(draft.name)}</strong>
+            ${draft.desc ? `<p class="muted">${esc(draft.desc)}</p>` : ''}
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-act="ai-start-draft">${svg('plus', 15)}Start this group</button>
+        </div>`
+      : '';
+    outputHtml = `<div class="ai-result">
+      <p class="ai-reply">${esc(result.reply)}</p>
+      ${recCards}
+      ${draftHtml}
+    </div>`;
+  }
+
+  return `<section class="panel ai-concierge" aria-labelledby="ai-h">
+    <div class="ai-head">
+      <div class="ai-title">${svg('spark', 18)}<h2 id="ai-h">Ask Common AI</h2></div>
+      <span class="ai-badge">${esc(badge)}</span>
+    </div>
+    <form id="ai-concierge-form" class="ai-form">
+      <label class="sr-only" for="ai-query">Describe the meetup you want</label>
+      <input type="text" id="ai-query" name="query" data-key="ai-query" maxlength="240" value="${esc(ui.aiQuery)}" placeholder="Describe what you're looking for — e.g. chill weekday run or free coffee chat…">
+      <div class="ai-form-btns">
+        <button type="submit" class="btn btn-primary btn-sm"${ui.aiLoading ? ' disabled' : ''}>${svg('spark', 15)}${ui.aiLoading ? 'Thinking…' : 'Ask AI'}</button>
+        ${(ui.aiResult || ui.aiError) ? '<button type="button" class="btn btn-secondary btn-sm" data-act="ai-clear">Clear</button>' : ''}
+      </div>
+    </form>
+    <div class="ai-prompts">${AI_PROMPTS.map(p => `<button type="button" class="chip" data-act="ai-prompt" data-prompt="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    ${outputHtml}
+  </section>`;
+}
+
 export function discoverView() {
   const list = filtered();
   const mine = joinedGroups();
@@ -179,5 +248,5 @@ export function discoverView() {
   const headLoc = state.me
     ? `${esc(state.me.city || 'Heidelberg')}, ${esc(state.me.country || 'Germany')}`
     : (ui.country !== 'any' ? esc(ui.country) : 'your city');
-  return `<div class="page-head"><h1 tabindex="-1">Find your people in ${headLoc}</h1><p class="lead">Small groups that meet every week, so new faces become familiar ones.</p></div>${toolbar}${body}`;
+  return `<div class="page-head"><h1 tabindex="-1">Find your people in ${headLoc}</h1><p class="lead">Small groups that meet every week, so new faces become familiar ones.</p></div>${aiConciergeCard()}${toolbar}${body}`;
 }

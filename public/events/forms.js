@@ -264,6 +264,31 @@ export function bindFormEvents({ route, render }) {
         });
         sheet.close();
         toast('Report submitted. Thank you for helping keep Common safe.');
+      } else if (f.id === 'ai-concierge-form') {
+        const query = String(f.elements.query?.value || '').trim();
+        if (!query) {
+          toast('Describe what kind of group you are looking for.');
+          return;
+        }
+        ui.aiQuery = query;
+        ui.aiLoading = true;
+        ui.aiError = '';
+        render();
+        try {
+          ui.aiResult = await api('/api/ai/concierge', {
+            method: 'POST',
+            body: JSON.stringify({
+              query,
+              country: ui.country !== 'any' ? ui.country : '',
+              city: ui.city !== 'any' ? ui.city : ''
+            })
+          });
+        } catch (err) {
+          ui.aiError = err.message || 'Could not reach Common AI right now.';
+        } finally {
+          ui.aiLoading = false;
+          render();
+        }
       }
     } catch (err) {
       toast(err.message);

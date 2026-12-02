@@ -53,6 +53,7 @@ test('rate limiter: request classification buckets', () => {
   assert.equal(classifyRequest('POST', '/api/groups/run/messages'), 'write');
   assert.equal(classifyRequest('POST', '/api/groups'), 'heavy');
   assert.equal(classifyRequest('POST', '/api/reports'), 'heavy');
+  assert.equal(classifyRequest('POST', '/api/ai/concierge'), 'heavy');
 });
 
 test('security helpers: CSP, inline script hashes, path redaction and client IP', () => {
