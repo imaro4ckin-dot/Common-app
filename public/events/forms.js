@@ -62,6 +62,19 @@ export function bindFormEvents({ route, render }) {
       render();
       return;
     }
+    if (t.id === 'p-country' || t.id === 'p-city') {
+      const countryEl = document.getElementById('p-country');
+      const cityEl = document.getElementById('p-city');
+      const areaEl = document.getElementById('p-area');
+      const curArea = areaEl?.value?.trim() || '';
+      const savedArea = String(state.me?.area || '').trim();
+      const countryChanged = countryEl && countryEl.value !== (state.me?.country || 'Germany');
+      const cityChanged = cityEl && cityEl.value.trim().toLowerCase() !== String(state.me?.city || 'Heidelberg').trim().toLowerCase();
+      if (areaEl && curArea && savedArea && curArea.toLowerCase() === savedArea.toLowerCase() && (countryChanged || cityChanged)) {
+        areaEl.value = '';
+      }
+      return;
+    }
     if (t.closest('#start-form')) {
       if (t.name === 'cost') document.getElementById('amount-wrap').hidden = t.value !== 'paid';
       if (t.name === 'country') {
@@ -182,49 +195,62 @@ export function bindFormEvents({ route, render }) {
         location.hash = 'group-' + f.dataset.id;
         toast('Group updated.');
       } else if (f.id === 'profile-form') {
-        const fd = new FormData(f);
-        const country = String(fd.get('country') || '').trim();
-        const city = String(fd.get('city') || '').trim();
-        const area = String(fd.get('area') || '').trim();
-        const locKey = profileLocationKey(country, city, area);
-        const prevKey = profileLocationKey(state.me?.country, state.me?.city, state.me?.area);
-        const staleDefault = isDefaultHeidelbergCoords(ui.profileLat, ui.profileLng)
-          && (country !== 'Germany' || city.toLowerCase() !== 'heidelberg');
-        let homeLat = ui.profileLat;
-        let homeLng = ui.profileLng;
-        if (ui.profileCoordsKey !== locKey && (locKey !== prevKey || staleDefault)) {
-          const geo = await geocodePlace({ country, city, area });
-          if (geo) {
-            homeLat = geo.lat;
-            homeLng = geo.lng;
-            ui.profileLat = geo.lat;
-            ui.profileLng = geo.lng;
-            ui.profileCoordsKey = locKey;
+        const submitBtn = f.querySelector('button[type="submit"]');
+        const origLabel = submitBtn?.textContent || 'Save profile';
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Saving…';
+        }
+        try {
+          const fd = new FormData(f);
+          const country = String(fd.get('country') || '').trim();
+          const city = String(fd.get('city') || '').trim();
+          const area = String(fd.get('area') || '').trim();
+          const locKey = profileLocationKey(country, city, area);
+          const prevKey = profileLocationKey(state.me?.country, state.me?.city, state.me?.area);
+          const staleDefault = isDefaultHeidelbergCoords(ui.profileLat, ui.profileLng)
+            && (country !== 'Germany' || city.toLowerCase() !== 'heidelberg');
+          let homeLat = ui.profileLat;
+          let homeLng = ui.profileLng;
+          if (ui.profileCoordsKey !== locKey && (locKey !== prevKey || staleDefault)) {
+            const geo = await geocodePlace({ country, city, area }).catch(() => null);
+            if (geo) {
+              homeLat = geo.lat;
+              homeLng = geo.lng;
+              ui.profileLat = geo.lat;
+              ui.profileLng = geo.lng;
+              ui.profileCoordsKey = locKey;
+            }
+          }
+          mergeState(await api('/api/me', {
+            method: 'PATCH',
+            body: JSON.stringify({
+              name: fd.get('name'),
+              since: fd.get('since'),
+              country,
+              city,
+              area,
+              homeLat,
+              homeLng,
+              avatarUrl: String(fd.get('avatarUrl') ?? ''),
+              intro: fd.get('intro'),
+              interests: fd.getAll('interests'),
+              languages: fd.getAll('languages'),
+              availability: fd.getAll('availability').map(Number),
+              onboardingCompleted: true
+            })
+          }));
+          ui.country = state.me?.country || 'any';
+          ui.countryPicked = false;
+          ui.city = 'any';
+          render();
+          toast('Profile updated. Suggestions refreshed.');
+        } finally {
+          if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = origLabel;
           }
         }
-        mergeState(await api('/api/me', {
-          method: 'PATCH',
-          body: JSON.stringify({
-            name: fd.get('name'),
-            since: fd.get('since'),
-            country,
-            city,
-            area,
-            homeLat,
-            homeLng,
-            avatarUrl: String(fd.get('avatarUrl') ?? ''),
-            intro: fd.get('intro'),
-            interests: fd.getAll('interests'),
-            languages: fd.getAll('languages'),
-            availability: fd.getAll('availability').map(Number),
-            onboardingCompleted: true
-          })
-        }));
-        ui.country = state.me?.country || 'any';
-        ui.countryPicked = false;
-        ui.city = 'any';
-        render();
-        toast('Profile updated. Suggestions refreshed.');
       } else if (f.id === 'report-form') {
         const fd = new FormData(f);
         await api('/api/reports', {

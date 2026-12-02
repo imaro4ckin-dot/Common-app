@@ -214,7 +214,16 @@ function render() {
   }
   lastKey = key;
 
-  const youCoords = [state.me?.homeLat || AREAS.Bergheim[0], state.me?.homeLng || AREAS.Bergheim[1]];
+  const youCoords = [
+    Number.isFinite(state.me?.homeLat) ? state.me.homeLat : AREAS.Bergheim[0],
+    Number.isFinite(state.me?.homeLng) ? state.me.homeLng : AREAS.Bergheim[1]
+  ];
+  const setCountrySelect = (selectEl, country) => {
+    if (!selectEl || !country) return;
+    if ([...selectEl.options].some(o => o.value === country)) {
+      selectEl.value = country;
+    }
+  };
   if (r.name === 'discover' && ui.view === 'map') {
     initDiscoverMap(filtered(), {
       sel: ui.pin,
@@ -250,9 +259,9 @@ function render() {
         const countryEl = document.getElementById('s-country');
         if (latEl) latEl.value = lat;
         if (lngEl) lngEl.value = lng;
-        if (meta?.source === 'search') {
+        if (meta?.source === 'search' || meta?.source === 'reverse') {
           if (city && cityEl) cityEl.value = city;
-          if (country && countryEl) countryEl.value = country;
+          setCountrySelect(countryEl, country);
         }
         updatePreview();
       }
@@ -280,9 +289,9 @@ function render() {
         const countryEl = document.getElementById('e-country');
         if (latEl) latEl.value = lat;
         if (lngEl) lngEl.value = lng;
-        if (meta?.source === 'search') {
+        if (meta?.source === 'search' || meta?.source === 'reverse') {
           if (city && cityEl) cityEl.value = city;
-          if (country && countryEl) countryEl.value = country;
+          setCountrySelect(countryEl, country);
         }
         updateEditPreview(r.g);
       }
@@ -312,8 +321,8 @@ function render() {
         const countryEl = document.getElementById('p-country');
         const cityEl = document.getElementById('p-city');
         const areaEl = document.getElementById('p-area');
-        if (meta?.source === 'search') {
-          if (country && countryEl) countryEl.value = country;
+        if (meta?.source === 'search' || meta?.source === 'reverse') {
+          setCountrySelect(countryEl, country);
           if (city && cityEl) cityEl.value = city;
           if (areaEl && (name || city)) areaEl.value = name;
         }

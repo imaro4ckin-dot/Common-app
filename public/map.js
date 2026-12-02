@@ -224,12 +224,27 @@ function pickerIcon(L) {
   });
 }
 
+const geocodeCache = new Map();
+
+async function fetchJsonWithTimeout(url, timeoutMs = 3500) {
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: ac ? ac.signal : undefined
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function fetchNominatim(query, countryCode = '', limit = 5) {
   const cc = countryCode ? `&countrycodes=${encodeURIComponent(countryCode)}` : '';
   const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&addressdetails=1&limit=${limit}&accept-language=en${cc}`;
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
-  if (!res.ok) return [];
-  return res.json();
+  return (await fetchJsonWithTimeout(url, 3500)) || [];
 }
 
 export function isDefaultHeidelbergCoords(lat, lng) {
@@ -246,6 +261,11 @@ export async function geocodePlace({ country = '', city = '', area = '' } = {}) 
 
   if ((!c || c.toLowerCase() === 'germany') && ci.toLowerCase() === 'heidelberg' && ar && AREAS[ar]) {
     return { lat: AREAS[ar][0], lng: AREAS[ar][1], zoom: 14 };
+  }
+
+  const cacheKey = `${c}|${ci}|${ar}`.toLowerCase();
+  if (geocodeCache.has(cacheKey)) {
+    return geocodeCache.get(cacheKey);
   }
 
   const cc = countryCodeFor(c);
@@ -268,7 +288,10 @@ export async function geocodePlace({ country = '', city = '', area = '' } = {}) 
         const lat = parseFloat(data[0].lat);
         const lng = parseFloat(data[0].lon);
         if (Number.isFinite(lat) && Number.isFinite(lng)) {
-          return { lat, lng, zoom: a.zoom };
+          const result = { lat, lng, zoom: a.zoom };
+          if (geocodeCache.size >= 100) geocodeCache.delete(geocodeCache.keys().next().value);
+          geocodeCache.set(cacheKey, result);
+          return result;
         }
       }
     } catch {
@@ -281,9 +304,8 @@ export async function geocodePlace({ country = '', city = '', area = '' } = {}) 
 export async function reverseGeocode(lat, lng) {
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&format=json&addressdetails=1&accept-language=en`;
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
-    if (!res.ok) return null;
-    const r = await res.json();
+    const r = await fetchJsonWithTimeout(url, 3500);
+    if (!r) return null;
     const shortName = String(r.display_name || '').split(',')[0].trim();
     const city = r.address?.city || r.address?.town || r.address?.village || r.address?.municipality || r.address?.state || shortName;
     const rawArea = r.address?.neighbourhood || r.address?.suburb || r.address?.quarter || r.address?.city_district || r.address?.borough || '';
@@ -331,15 +353,24 @@ export function initLocationPicker(containerId, opts = {}) {
     let syncSeq = 0;
     let lastSyncedKey = '';
 
+    async function syncFromCoords(lat, lng) {
+      if (!opts.countrySelectId && !opts.cityInputId && !opts.areaInputId) return;
+      const seq = ++syncSeq;
+      const rev = await reverseGeocode(lat, lng);
+      if (!rev || seq !== syncSeq || !el.isConnected) return;
+      opts.onLocation?.(lat, lng, rev.name, rev.city, rev.country, { source: 'reverse' });
+      lastSyncedKey = `${countrySelect?.value?.trim() || rev.country}|${cityInput?.value?.trim() || rev.city}|${areaInput?.value?.trim() || rev.name}`.toLowerCase();
+    }
+
     function placeMarker(lat, lng, name = '', city = '', country = '', source = 'click') {
       if (marker) marker.setLatLng([lat, lng]);
       else {
         marker = L.marker([lat, lng], { icon: pickerIcon(L), draggable: true }).addTo(map);
         marker.on('dragend', e => {
           clearTimeout(syncTimer);
-          syncSeq++;
           const p = e.target.getLatLng();
           if (opts.onLocation) opts.onLocation(p.lat, p.lng, '', '', '', { source: 'drag' });
+          syncFromCoords(p.lat, p.lng);
         });
       }
       if (opts.onLocation) opts.onLocation(lat, lng, name, city, country, { source });
@@ -347,8 +378,8 @@ export function initLocationPicker(containerId, opts = {}) {
 
     map.on('click', e => {
       clearTimeout(syncTimer);
-      syncSeq++;
       placeMarker(e.latlng.lat, e.latlng.lng, '', '', '', 'click');
+      syncFromCoords(e.latlng.lat, e.latlng.lng);
     });
     if (opts.lat && opts.lng) placeMarker(opts.lat, opts.lng, '', '', '', 'init');
 

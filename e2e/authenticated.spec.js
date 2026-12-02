@@ -51,6 +51,16 @@ async function signIn(page, { token, name, email }) {
 
   await page.route('https://nominatim.openstreetmap.org/**', route => {
     const reqUrl = route.request().url();
+    if (/nominatim\.openstreetmap\.org\/reverse/i.test(reqUrl)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          display_name: 'Mitte, Berlin, Germany',
+          address: { suburb: 'Mitte', city: 'Berlin', country: 'Germany', country_code: 'de' }
+        })
+      });
+    }
     const isTokyo = /tokyo|japan/i.test(reqUrl);
     const payload = isTokyo
       ? [{
@@ -279,6 +289,15 @@ test.describe('authenticated user journeys', () => {
     expect(profileLayoutCheck.fsGap).toBeGreaterThanOrEqual(12);
     expect(profileLayoutCheck.mapIsolation).toBe('isolate');
     expect(profileLayoutCheck.mapZ).toBeLessThan(profileLayoutCheck.topbarZ);
+
+    // Clicking the map reverse-geocodes and updates City / Neighbourhood immediately
+    const mapBox = await page.locator('#p-loc-map').boundingBox();
+    expect(mapBox).toBeTruthy();
+    await page.locator('#p-loc-map').click({
+      position: { x: Math.round(mapBox.width * 0.75), y: Math.round(mapBox.height * 0.5) }
+    });
+    await expect(page.locator('#p-city')).toHaveValue('Berlin');
+    await expect(page.locator('#p-area')).toHaveValue('Mitte');
 
     const savedIntro = `Exploring meetups from Moscow (${testInfo.project.name})`;
     await page.locator('#p-country').selectOption('Russia');

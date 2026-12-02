@@ -154,7 +154,7 @@ export function profileView() {
         <div class="field"><span class="label">Languages</span><div class="toggles">${LANGS.map(l => `<label class="toggle"><input type="checkbox" name="languages" value="${l}"${me.languages.includes(l) ? ' checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
         <div class="field"><span class="label">Days you're usually free</span><div class="toggles">${DAYS.map((d, idx) => `<label class="toggle"><input type="checkbox" name="availability" value="${idx}"${me.availability.includes(idx) ? ' checked' : ''}><span>${d}</span></label>`).join('')}</div></div>
       </fieldset>
-      <div class="form-actions"><button class="btn btn-primary" type="submit">Save profile</button></div>
+      <div class="form-actions profile-save-bar"><button class="btn btn-primary" type="submit">Save profile</button><span class="hint">Updates your location, map pin &amp; suggestions</span></div>
     </form>
     <aside class="profile-side">
       <section class="panel">
