@@ -1,7 +1,5 @@
 export { pad, ymd, nextDay } from '../public/schedule.js';
 
-export const KM_PER_UNIT = 0.006;
-
 // [lat, lng] for each Heidelberg neighbourhood centre (used as quick presets)
 export const AREAS = {
   'Altstadt':          [49.4093, 8.7100],

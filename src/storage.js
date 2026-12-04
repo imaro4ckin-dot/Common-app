@@ -28,7 +28,8 @@ export function createAvatarStore({ env = process.env, fetchImpl = globalThis.fe
     const res = await fetchImpl(`${baseUrl}/storage/v1/object/${bucket}/${objectPath}`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': mime, 'Cache-Control': 'max-age=31536000', 'x-upsert': 'false' }),
-      body: Buffer.from(match[2], 'base64')
+      body: Buffer.from(match[2], 'base64'),
+      signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined
     });
     if (!res.ok) throw new Error(`Avatar upload failed (${res.status})`);
     return `${publicPrefix}${objectPath}`;
@@ -41,7 +42,8 @@ export function createAvatarStore({ env = process.env, fetchImpl = globalThis.fe
     if (!objectPath || objectPath.includes('..')) return false;
     const res = await fetchImpl(`${baseUrl}/storage/v1/object/${bucket}/${objectPath}`, {
       method: 'DELETE',
-      headers: authHeaders()
+      headers: authHeaders(),
+      signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined
     });
     return Boolean(res.ok);
   }

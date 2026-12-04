@@ -307,3 +307,40 @@ test('ics: escapes special characters, deduplicates location parts, and handles 
   assert.match(bundle, /X-WR-CALNAME:Common Meetups \(Ivan\)/);
   assert.match(bundle, /BEGIN:VEVENT/);
 });
+
+test('wrapClient: transaction commits, rolls back on error, and always releases pooled clients', async () => {
+  const ops = [];
+  let released = 0;
+  const mockPool = {
+    async connect() {
+      return {
+        async query(sql) {
+          ops.push(sql);
+          return { rows: [{ ok: true }], rowCount: 1 };
+        },
+        release() {
+          released++;
+        }
+      };
+    }
+  };
+  const db = wrapClient(mockPool);
+  const committed = await db.transaction(async tx => {
+    await tx.query('SELECT 1');
+    return 'done';
+  });
+  assert.equal(committed, 'done');
+  assert.deepEqual(ops, ['BEGIN', 'SELECT 1', 'COMMIT']);
+  assert.equal(released, 1);
+
+  ops.length = 0;
+  await assert.rejects(
+    () => db.transaction(async tx => {
+      await tx.query('INSERT');
+      throw new Error('boom');
+    }),
+    /boom/
+  );
+  assert.deepEqual(ops, ['BEGIN', 'INSERT', 'ROLLBACK']);
+  assert.equal(released, 2);
+});

@@ -134,7 +134,7 @@ export function groupView(g) {
             ${svg('pin', 16)}${iAmHere ? "You're here" : "I'm here"}
           </button>
           ${arrivedIds.length > 0
-            ? `<span class="arrival-who"><span class="stack">${arrivedIds.map(id => avatar(id)).join('')}</span><span class="muted">${arrivedIds.length === 1 ? person(arrivedIds[0])?.name + ' is here' : arrivedIds.length + ' people are here'}</span></span>`
+            ? `<span class="arrival-who"><span class="stack">${arrivedIds.map(id => avatar(id)).join('')}</span><span class="muted">${arrivedIds.length === 1 ? esc(person(arrivedIds[0])?.name) + ' is here' : arrivedIds.length + ' people are here'}</span></span>`
             : '<span class="muted" style="font-size:14px">No one has checked in yet</span>'}
         </div>
         <div class="arrival-note-row">
@@ -241,7 +241,7 @@ export function groupView(g) {
           ${(() => {
             const goingNewcomers = g.members.filter(id => g.rsvp[id] === 'going' && id !== myId && person(id)?.newHere);
             return goingNewcomers.length > 0
-              ? `<p class="note" style="margin-top:10px">${svg('spark', 13)} ${goingNewcomers.length === 1 ? person(goingNewcomers[0]).name + ' is new here too and coming this week.' : goingNewcomers.length + ' people new here are coming this week.'}</p>`
+              ? `<p class="note" style="margin-top:10px">${svg('spark', 13)} ${goingNewcomers.length === 1 ? esc(person(goingNewcomers[0]).name) + ' is new here too and coming this week.' : goingNewcomers.length + ' people new here are coming this week.'}</p>`
               : '';
           })()}
           ${full

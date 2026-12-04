@@ -29,6 +29,8 @@ let sseReconnectTimer = null;
 let sseRetryMs = 1500;
 
 export function disconnectEvents() {
+  clearTimeout(sseRefreshTimer);
+  sseRefreshTimer = null;
   clearTimeout(sseReconnectTimer);
   sseReconnectTimer = null;
   if (eventSource) {

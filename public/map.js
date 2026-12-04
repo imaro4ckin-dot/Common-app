@@ -1,5 +1,6 @@
 import { CATS, svg } from './icons.js';
 import { countryCodeFor, normalizeCountryName } from './countries.js';
+import { esc } from './state.js';
 
 export const AREAS = {
   'Altstadt':          [49.4093, 8.7100],
@@ -39,7 +40,7 @@ export function cleanupAllMaps() {
 }
 
 function renderFallback(el, text) {
-  el.innerHTML = `<div class="map-fallback"><span>${text}</span></div>`;
+  el.innerHTML = `<div class="map-fallback"><span>${esc(text)}</span></div>`;
 }
 
 async function getOrCreateMap(containerId, opts = {}) {
@@ -485,7 +486,11 @@ export function initLocationPicker(containerId, opts = {}) {
           const rawArea = r.address?.neighbourhood || r.address?.suburb || r.address?.quarter || r.address?.city_district || r.address?.borough || '';
           const neighbourhood = rawArea || (shortName.toLowerCase() !== city.toLowerCase() ? shortName : '');
           const country = normalizeCountryName(r.address?.country_code || r.address?.country || '', '');
-          return `<li><button type="button" class="loc-result" data-idx="${i}" data-lat="${r.lat}" data-lng="${r.lon}" data-name="${neighbourhood.replace(/"/g, '&quot;')}" data-city="${city.replace(/"/g, '&quot;')}" data-country="${country.replace(/"/g, '&quot;')}">${r.display_name.split(',').slice(0, 3).join(', ')}</button></li>`;
+          const lat = parseFloat(r.lat);
+          const lng = parseFloat(r.lon);
+          const latAttr = Number.isFinite(lat) ? lat : '';
+          const lngAttr = Number.isFinite(lng) ? lng : '';
+          return `<li><button type="button" class="loc-result" data-idx="${i}" data-lat="${esc(latAttr)}" data-lng="${esc(lngAttr)}" data-name="${esc(neighbourhood)}" data-city="${esc(city)}" data-country="${esc(country)}">${esc(r.display_name.split(',').slice(0, 3).join(', '))}</button></li>`;
         }).join('');
       } catch {
         resultsList.innerHTML = '<li class="loc-noresult">Search failed — click the map to place manually</li>';

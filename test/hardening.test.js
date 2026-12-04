@@ -12,6 +12,8 @@ import {
   sha256Source
 } from '../src/security.js';
 import { createAvatarStore } from '../src/storage.js';
+import { createApp } from '../src/server.js';
+import { createTestDb, createTestVerifier, invokeApp, linkSeededUsers } from './helpers.js';
 
 test('rate limiter: fixed window, Retry-After, expiry and bounded key store', () => {
   let now = 1000;
@@ -124,4 +126,117 @@ test('avatar store: disabled without config, uploads to Supabase Storage, reject
   assert.equal(await store.remove(publicUrl), true);
   assert.equal(calls.length, before + 1);
   assert.equal(calls.at(-1).init.method, 'DELETE');
+});
+
+test('group capacity, waitlist promotion, kick cleanup, and input validation', async () => {
+  const db = await createTestDb();
+  const tokens = await linkSeededUsers(db);
+  const app = createApp(db, { verifyAccessToken: createTestVerifier(tokens) });
+  try {
+    // Seeded 'games' group is size 6 with members jonas, elif, amir, hana (2 spots left).
+    // Fill to capacity with lena and kofi, then put me on waitlist.
+    for (const tok of ['tok-lena', 'tok-kofi']) {
+      const res = await invokeApp(app, { method: 'POST', url: '/api/groups/games/join', token: tok });
+      assert.equal(res.status, 200);
+    }
+    const wlRes = await invokeApp(app, { method: 'POST', url: '/api/groups/games/waitlist', token: 'tok-me' });
+    assert.equal(wlRes.status, 200);
+
+    // 1. Non-member /leave must NOT promote waitlist or exceed group.size
+    const nonMemberLeave = await invokeApp(app, { method: 'POST', url: '/api/groups/games/leave', token: 'tok-me' });
+    assert.equal(nonMemberLeave.status, 200);
+    const gamesAfterFakeLeave = nonMemberLeave.data.groups.find(g => g.id === 'games');
+    assert.equal(gamesAfterFakeLeave.members.includes('me'), false);
+    assert.equal(gamesAfterFakeLeave.members.length, gamesAfterFakeLeave.size);
+
+    // 2. Concurrent joins for 1 open spot allow exactly 1 join (200) and reject the other (409)
+    await invokeApp(app, { method: 'POST', url: '/api/groups/games/waitlist', token: 'tok-me' }); // remove from waitlist first
+    const kickForRoom = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/games/kick',
+      token: 'tok-jonas',
+      body: { userId: 'kofi' }
+    });
+    assert.equal(kickForRoom.status, 200);
+
+    const [j1, j2] = await Promise.all([
+      invokeApp(app, { method: 'POST', url: '/api/groups/games/join', token: 'tok-sofia' }),
+      invokeApp(app, { method: 'POST', url: '/api/groups/games/join', token: 'tok-me' })
+    ]);
+    const statuses = [j1.status, j2.status].sort();
+    assert.deepEqual(statuses, [200, 409]);
+    const st = await invokeApp(app, { url: '/api/state', token: 'tok-jonas' });
+    assert.equal(st.data.groups.find(g => g.id === 'games').members.length, 6);
+
+    // 3. Kicking a co-host clears co_host and upcoming RSVP
+    await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/groups/games',
+      token: 'tok-jonas',
+      body: { coHost: 'elif' }
+    });
+    await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/games/rsvp',
+      token: 'tok-elif',
+      body: { status: 'going' }
+    });
+    const kickCoHost = await invokeApp(app, {
+      method: 'POST',
+      url: '/api/groups/games/kick',
+      token: 'tok-jonas',
+      body: { userId: 'elif' }
+    });
+    assert.equal(kickCoHost.status, 200);
+    const gamesAfterKick = kickCoHost.data.groups.find(g => g.id === 'games');
+    assert.equal(gamesAfterKick.coHost, null);
+    assert.equal(gamesAfterKick.rsvp.elif, undefined);
+    const kickedPatch = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/groups/games',
+      token: 'tok-elif',
+      body: { tips: 'Should fail' }
+    });
+    assert.equal(kickedPatch.status, 403);
+
+    // 4. PATCH /api/groups/:id ignores bad date/time/NaN/lang and PATCH /api/me preserves coords on null
+    const badGroupPatch = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/groups/games',
+      token: 'tok-jonas',
+      body: { name: 'Valid Name', date: 'not-a-date', time: 'bad-time', size: 'NaN', cost: 'oops', lang: ['Klingon'] }
+    });
+    assert.equal(badGroupPatch.status, 200);
+    const patchedGroup = badGroupPatch.data.groups.find(g => g.id === 'games');
+    assert.equal(patchedGroup.name, 'Valid Name');
+    assert.match(patchedGroup.date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.match(patchedGroup.time, /^\d{2}:\d{2}$/);
+    assert.ok(patchedGroup.lang.includes('English'));
+
+    const beforeMe = (await invokeApp(app, { url: '/api/state', token: 'tok-jonas' })).data.me;
+    const nullCoordPatch = await invokeApp(app, {
+      method: 'PATCH',
+      url: '/api/me',
+      token: 'tok-jonas',
+      body: { homeLat: null, homeLng: '', languages: ['Klingon'] }
+    });
+    assert.equal(nullCoordPatch.status, 200);
+    assert.equal(nullCoordPatch.data.me.homeLat, beforeMe.homeLat);
+    assert.equal(nullCoordPatch.data.me.homeLng, beforeMe.homeLng);
+    assert.deepEqual(nullCoordPatch.data.me.languages, beforeMe.languages);
+
+    // 5. Non-object JSON payloads return 400
+    for (const rawBody of ['null', '[1,2]', '"hello"']) {
+      const badJson = await invokeApp(app, {
+        method: 'PATCH',
+        url: '/api/me',
+        token: 'tok-jonas',
+        body: rawBody
+      });
+      assert.equal(badJson.status, 400);
+    }
+  } finally {
+    app.closeSse();
+    await db.close();
+  }
 });

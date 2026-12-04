@@ -27,7 +27,7 @@ function toNum(v) {
   return v === null || v === undefined ? null : Number(v);
 }
 
-function parseJsonArray(val, fallback = []) {
+export function parseJsonArray(val, fallback = []) {
   if (Array.isArray(val)) return val;
   if (typeof val === 'string') {
     try {
@@ -38,6 +38,20 @@ function parseJsonArray(val, fallback = []) {
     }
   }
   return fallback;
+}
+
+function groupBy(rows, key) {
+  const map = new Map();
+  for (const row of rows) {
+    const k = row[key];
+    let list = map.get(k);
+    if (!list) {
+      list = [];
+      map.set(k, list);
+    }
+    list.push(row);
+  }
+  return map;
 }
 
 export function generateCalendarToken() {
@@ -58,7 +72,7 @@ export function sanitizeAvatarUrl(raw) {
 }
 
 export function wrapClient(rawClient) {
-  return {
+  const wrapper = {
     async query(sql, params = []) {
       const res = await rawClient.query(sql, params);
       return { rows: res.rows || [], rowCount: res.rowCount ?? res.rows?.length ?? 0 };
@@ -78,11 +92,32 @@ export function wrapClient(rawClient) {
         await rawClient.query(sql);
       }
     },
+    async transaction(fn) {
+      if (typeof rawClient.connect === 'function') {
+        const client = await rawClient.connect();
+        try {
+          await client.query('BEGIN');
+          const result = await fn(wrapClient(client));
+          await client.query('COMMIT');
+          return result;
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+      }
+      if (typeof rawClient.transaction === 'function') {
+        return rawClient.transaction(tx => fn(wrapClient(tx)));
+      }
+      return fn(wrapper);
+    },
     async close() {
       if (typeof rawClient.end === 'function') await rawClient.end();
       else if (typeof rawClient.close === 'function') await rawClient.close();
     }
   };
+  return wrapper;
 }
 
 export function buildPoolConfig(connectionString, opts = {}, env = process.env) {
@@ -365,12 +400,6 @@ export async function getUser(db, userId) {
   return mapUserRow(row, { includePrivate: true });
 }
 
-export async function getUserByAuth0Sub(db, sub) {
-  if (!sub) return null;
-  const row = await db.one('SELECT * FROM public.users WHERE auth0_sub = $1', [sub]);
-  return mapUserRow(row, { includePrivate: true });
-}
-
 export async function getUserByCalendarToken(db, token) {
   if (typeof token !== 'string' || token.length < 16) return null;
   const row = await db.one('SELECT * FROM public.users WHERE calendar_token = $1', [token]);
@@ -411,8 +440,9 @@ export async function provisionUserFromAuth0(db, claims) {
         'UPDATE public.users SET calendar_token = $1, verified = $2, avatar_url = $3 WHERE id = $4',
         [calToken, verified, avatarUrl, existing.id]
       );
+      return { user: await getUser(db, existing.id), created: false };
     }
-    return { user: await getUser(db, existing.id), created: false };
+    return { user: mapUserRow(existing, { includePrivate: true }), created: false };
   }
 
   const rawName = (claims.name && !claims.name.includes('@') ? claims.name : '')
@@ -515,7 +545,6 @@ export function computeSuggestion(group, me, friendIds) {
 export async function getFullState(db, currentUserId, nowTs = Date.now()) {
   const [
     peopleRows,
-    friendRows,
     blockedRows,
     blockedByRows,
     allFriendRows,
@@ -527,13 +556,11 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
     planRows,
     waitlistRows,
     ratingRows,
-    wishRows,
     allWishRows,
     notifRows,
     dmRows
   ] = await Promise.all([
     db.all('SELECT * FROM public.users'),
-    db.all('SELECT friend_id FROM public.friendships WHERE user_id = $1', [currentUserId]),
     db.all('SELECT blocked_id FROM public.blocked_users WHERE user_id = $1', [currentUserId]),
     db.all('SELECT user_id FROM public.blocked_users WHERE blocked_id = $1', [currentUserId]),
     db.all('SELECT user_id, friend_id FROM public.friendships'),
@@ -545,8 +572,7 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
     db.all('SELECT message_id, user_id FROM public.plan_participants'),
     db.all('SELECT group_id, user_id, joined_at FROM public.waitlist ORDER BY joined_at ASC'),
     db.all('SELECT group_id, user_id, week_ts, rating FROM public.meetup_ratings'),
-    db.all('SELECT cat, area FROM public.wishlist WHERE user_id = $1', [currentUserId]),
-    db.all('SELECT cat, area FROM public.wishlist'),
+    db.all('SELECT user_id, cat, area FROM public.wishlist'),
     db.all('SELECT * FROM public.notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30', [currentUserId]),
     db.all(
       `SELECT id, sender_id, recipient_id, text, created_at, read_at
@@ -567,8 +593,6 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
   const me = mapUserRow(meRow, { includePrivate: true });
   if (!me) throw new Error('User not found');
 
-  const friends = friendRows.map(r => r.friend_id);
-  const friendSet = new Set(friends);
   const blocked = blockedRows.map(r => r.blocked_id);
   const blockedSet = new Set(blocked);
   const blockedBySet = new Set(blockedByRows.map(r => r.user_id));
@@ -578,6 +602,8 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
     if (!friendsOf[user_id]) friendsOf[user_id] = new Set();
     friendsOf[user_id].add(friend_id);
   }
+  const friendSet = friendsOf[currentUserId] || new Set();
+  const friends = [...friendSet];
 
   const dms = {};
   for (const dm of dmRows) {
@@ -609,20 +635,18 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
 
   const myAttendedSessions = new Set();
   const userAttendedSessions = {};
-  const distinctMySessions = new Set();
   for (const a of attRows) {
     if (a.rsvp === 'going' || a.arrived_at) {
       const key = `${a.group_id}:${a.session_date}`;
       if (a.user_id === me.id) {
         myAttendedSessions.add(key);
-        distinctMySessions.add(key);
       } else {
         if (!userAttendedSessions[a.user_id]) userAttendedSessions[a.user_id] = new Set();
         userAttendedSessions[a.user_id].add(key);
       }
     }
   }
-  me.meetupsAttended = distinctMySessions.size;
+  me.meetupsAttended = myAttendedSessions.size;
 
   for (const p of Object.values(people)) {
     const theirFriends = friendsOf[p.id] || new Set();
@@ -641,8 +665,10 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
   }
 
   const wishCounts = {};
+  const wishRows = [];
   for (const w of allWishRows) {
     wishCounts[w.cat] = (wishCounts[w.cat] || 0) + 1;
+    if (w.user_id === currentUserId) wishRows.push({ cat: w.cat, area: w.area });
   }
 
   const planMap = new Map();
@@ -652,10 +678,16 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
     planMap.get(mid).push(p.user_id);
   }
 
+  const membersByGroup = groupBy(memberRows, 'group_id');
+  const attByGroup = groupBy(attRows, 'group_id');
+  const msgsByGroup = groupBy(msgRows, 'group_id');
+  const waitlistByGroup = groupBy(waitlistRows, 'group_id');
+  const ratingsByGroup = groupBy(ratingRows, 'group_id');
+
   const dynamicReminders = [];
 
   const groups = groupRows.map(g => {
-    const gMembers = memberRows.filter(m => m.group_id === g.id);
+    const gMembers = membersByGroup.get(g.id) || [];
     const members = gMembers.map(m => m.user_id);
 
     const parsedBase = {
@@ -694,7 +726,7 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
     const lastSess = lastSessionDate(parsedBase, nowTs);
     const lastSessionYmd = lastSess ? ymd(lastSess) : null;
 
-    const gAtt = attRows.filter(a => a.group_id === g.id);
+    const gAtt = attByGroup.get(g.id) || [];
     const curAtt = gAtt.filter(a => a.session_date === currentSessionDate);
 
     const rsvp = {};
@@ -719,12 +751,12 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
 
     const ratingRefTs = lastSess ? lastSess.getTime() + parsedBase.duration * 60000 : nowTs;
     const ratingWeekTs = getMondayTs(ratingRefTs);
-    const myRatingRow = ratingRows.find(
-      r => r.group_id === g.id && r.user_id === currentUserId && toNum(r.week_ts) === ratingWeekTs
+    const myRatingRow = (ratingsByGroup.get(g.id) || []).find(
+      r => r.user_id === currentUserId && toNum(r.week_ts) === ratingWeekTs
     );
 
-    const chat = msgRows
-      .filter(m => m.group_id === g.id && (!m.user_id || !blockedSet.has(m.user_id)))
+    const chat = (msgsByGroup.get(g.id) || [])
+      .filter(m => !m.user_id || !blockedSet.has(m.user_id))
       .map(m => {
         const mid = toNum(m.id);
         const reactions = reactionsByMsg.get(mid) || {};
@@ -755,17 +787,30 @@ export async function getFullState(db, currentUserId, nowTs = Date.now()) {
       .slice(-2)
       .map(m => ({ from: m.from, text: m.text }));
 
-    const gWaitlist = waitlistRows.filter(w => w.group_id === g.id).map(w => w.user_id);
+    const gWaitlist = (waitlistByGroup.get(g.id) || []).map(w => w.user_id);
     const waitlistPosIdx = gWaitlist.indexOf(currentUserId);
     const waitlistPos = waitlistPosIdx >= 0 ? waitlistPosIdx + 1 : 0;
 
-    const pastDates = [...new Set(gAtt.filter(a => a.session_date < currentSessionDate).map(a => a.session_date))].sort().reverse();
+    const attendedDatesByUser = new Map();
+    const pastDateSet = new Set();
+    for (const a of gAtt) {
+      if (a.session_date < currentSessionDate) pastDateSet.add(a.session_date);
+      if (a.rsvp === 'going' || a.arrived_at) {
+        let dates = attendedDatesByUser.get(a.user_id);
+        if (!dates) {
+          dates = new Set();
+          attendedDatesByUser.set(a.user_id, dates);
+        }
+        dates.add(a.session_date);
+      }
+    }
+    const recentAtt = [...pastDateSet].sort().reverse().slice(0, 3);
     const membersMeta = gMembers.map(m => {
+      const userDates = attendedDatesByUser.get(m.user_id);
       const attendedCount = gAtt.filter(a => a.user_id === m.user_id && (a.rsvp === 'going' || a.arrived_at)).length;
-      const recentAtt = pastDates.slice(0, 3);
-      const activeRecently = recentAtt.length < 3 || recentAtt.some(d =>
-        gAtt.some(a => a.user_id === m.user_id && a.session_date === d && (a.rsvp === 'going' || a.arrived_at))
-      ) || rsvp[m.user_id] === 'going';
+      const activeRecently = recentAtt.length < 3
+        || rsvp[m.user_id] === 'going'
+        || (userDates ? recentAtt.some(d => userDates.has(d)) : false);
       const theirFriends = friendsOf[m.user_id] || new Set();
       let mutualFriends = 0;
       for (const fid of friendSet) {
@@ -882,9 +927,12 @@ export async function getPublicState(db, nowTs = Date.now()) {
     wishCounts[w.cat] = (wishCounts[w.cat] || 0) + 1;
   }
 
+  const membersByGroup = groupBy(memberRows, 'group_id');
+  const waitlistByGroup = groupBy(waitlistRows, 'group_id');
+
   const publicUserIds = new Set();
   const groups = groupRows.map(g => {
-    const members = memberRows.filter(m => m.group_id === g.id).map(m => m.user_id);
+    const members = (membersByGroup.get(g.id) || []).map(m => m.user_id);
     publicUserIds.add(g.host);
     if (g.co_host) publicUserIds.add(g.co_host);
     for (const uid of members) publicUserIds.add(uid);
@@ -923,7 +971,7 @@ export async function getPublicState(db, nowTs = Date.now()) {
 
     const nextSess = nextSessionDate(parsedBase, nowTs, false);
     const currentSessionDate = ymd(nextSess);
-    const gWaitlistCount = waitlistRows.filter(w => w.group_id === g.id).length;
+    const gWaitlistCount = (waitlistByGroup.get(g.id) || []).length;
     const distKm = computeDistanceKm('Bergheim', parsedBase.lat, parsedBase.lng);
 
     return {
@@ -982,12 +1030,14 @@ export async function getPublicState(db, nowTs = Date.now()) {
 export async function deleteUserAccount(db, userId) {
   const existing = await getUser(db, userId);
   if (!existing) return null;
-  await db.query(
-    `UPDATE public.groups
-     SET host = co_host, co_host = NULL
-     WHERE host = $1 AND co_host IS NOT NULL AND co_host <> $1`,
-    [userId]
-  );
-  await db.query('DELETE FROM public.users WHERE id = $1', [userId]);
+  await db.transaction(async tx => {
+    await tx.query(
+      `UPDATE public.groups
+       SET host = co_host, co_host = NULL
+       WHERE host = $1 AND co_host IS NOT NULL AND co_host <> $1`,
+      [userId]
+    );
+    await tx.query('DELETE FROM public.users WHERE id = $1', [userId]);
+  });
   return { deleted: true, avatarUrl: existing.avatarUrl || '' };
 }

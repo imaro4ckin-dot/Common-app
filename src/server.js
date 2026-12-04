@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAiConcierge } from './ai.js';
 import { AREAS, CATS, LANGS, LANG_LEVELS, ymd } from './data.js';
@@ -22,6 +22,7 @@ import {
   getPublicState,
   getUser,
   getUserByCalendarToken,
+  parseJsonArray,
   provisionUserFromAuth0,
   rotateCalendarToken,
   sanitizeAvatarUrl,
@@ -72,17 +73,10 @@ function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function parseJsonArray(val, fallback = ['English']) {
-  if (Array.isArray(val)) return val;
-  if (typeof val === 'string') {
-    try {
-      const p = JSON.parse(val);
-      return Array.isArray(p) ? p : fallback;
-    } catch {
-      return fallback;
-    }
-  }
-  return fallback;
+function parseCoord(val, max) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && Math.abs(n) <= max ? n : null;
 }
 
 class HttpError extends Error {
@@ -107,11 +101,16 @@ async function readBody(req) {
   }
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw) return {};
+  let parsed;
   try {
-    return JSON.parse(raw);
+    parsed = JSON.parse(raw);
   } catch {
     throw new HttpError('Invalid JSON body', 400);
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError('JSON body must be an object', 400);
+  }
+  return parsed;
 }
 
 function parseGroupRow(g) {
@@ -142,6 +141,7 @@ export function createApp(db, opts = {}) {
   const allowDemoReset = typeof opts.allowDemoReset === 'boolean'
     ? opts.allowDemoReset
     : String(env.ALLOW_DEMO_RESET || '').toLowerCase() === 'true';
+  // shortcut: in-memory SSE client set, swap for pub/sub when running >1 instance
   const sseClients = new Set();
   const logger = typeof opts.logger === 'function' ? opts.logger : null;
   const trustProxy = String(env.TRUST_PROXY || '').toLowerCase() === 'true';
@@ -341,16 +341,15 @@ export function createApp(db, opts = {}) {
           ? (body.area.trim().slice(0, 60) || city)
           : (city !== existing.city ? city : existing.area);
         const preset = AREAS[area];
-        const homeLat = Number.isFinite(Number(body.homeLat)) && Math.abs(Number(body.homeLat)) <= 90
-          ? Number(body.homeLat)
-          : (body.area && body.area !== existing.area && preset ? preset[0] : existing.homeLat);
-        const homeLng = Number.isFinite(Number(body.homeLng)) && Math.abs(Number(body.homeLng)) <= 180
-          ? Number(body.homeLng)
-          : (body.area && body.area !== existing.area && preset ? preset[1] : existing.homeLng);
+        const homeLat = parseCoord(body.homeLat, 90)
+          ?? (body.area && body.area !== existing.area && preset ? preset[0] : existing.homeLat);
+        const homeLng = parseCoord(body.homeLng, 180)
+          ?? (body.area && body.area !== existing.area && preset ? preset[1] : existing.homeLng);
 
-        const languages = Array.isArray(body.languages) && body.languages.length
+        const filteredLangs = Array.isArray(body.languages)
           ? body.languages.filter(l => LANGS.includes(l))
-          : existing.languages;
+          : [];
+        const languages = filteredLangs.length ? filteredLangs : existing.languages;
         const interests = Array.isArray(body.interests)
           ? body.interests.map(i => String(i).trim()).filter(Boolean).slice(0, 12)
           : existing.interests;
@@ -486,49 +485,48 @@ export function createApp(db, opts = {}) {
         const spot = String(body.spot || '').trim().slice(0, 90) || "I'll wave when you arrive";
         const tips = String(body.tips || '').trim().slice(0, 200);
         const icebreaker = String(body.icebreaker || '').trim().slice(0, 140);
-        const lang = Array.isArray(body.lang) && body.lang.length ? body.lang.filter(l => LANGS.includes(l)) : ['English'];
+        const rawLangs = Array.isArray(body.lang) ? body.lang.filter(l => LANGS.includes(l)) : [];
+        const lang = rawLangs.length ? rawLangs : ['English'];
         const langLevel = LANG_LEVELS[body.langLevel] ? body.langLevel : 'all';
         const cost = Number.isFinite(Number(body.cost)) ? Math.max(0, Math.min(100000, Math.round(Number(body.cost)))) : 0;
         const size = Math.max(3, Math.min(12, Number(body.size) || 6));
         const friendsOnly = Boolean(body.friendsOnly);
         const jitter = 0.0015;
-        const clientLat = Number(body.lat);
-        const clientLng = Number(body.lng);
-        const lat = Number.isFinite(clientLat) && clientLat >= -90 && clientLat <= 90
-          ? clientLat : aLat + (Math.random() - 0.5) * jitter;
-        const lng = Number.isFinite(clientLng) && clientLng >= -180 && clientLng <= 180
-          ? clientLng : aLng + (Math.random() - 0.5) * jitter;
+        const lat = parseCoord(body.lat, 90) ?? aLat + (Math.random() - 0.5) * jitter;
+        const lng = parseCoord(body.lng, 180) ?? aLng + (Math.random() - 0.5) * jitter;
 
-        await db.query(
-          `INSERT INTO public.groups (
-            id, name, cat, date, time, duration, weekly, "desc", place, area, city, country,
-            currency, timezone, spot, tips, icebreaker, lang, lang_level, cost, size,
-            host, co_host, friends_only, lat, lng, paused_until, invite_token, pinned_message_id, created_at
-          ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-            $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21,
-            $22, NULL, $23, $24, $25, NULL, $26, NULL, $27
-          )`,
-          [
-            id, name, cat, date, time, duration, weekly, desc, place, area, city, country,
-            currency, timezone, spot, tips, icebreaker, JSON.stringify(lang), langLevel, cost, size,
-            currentUserId, friendsOnly, lat, lng, inviteToken, nowTs
-          ]
-        );
+        await db.transaction(async tx => {
+          await tx.query(
+            `INSERT INTO public.groups (
+              id, name, cat, date, time, duration, weekly, "desc", place, area, city, country,
+              currency, timezone, spot, tips, icebreaker, lang, lang_level, cost, size,
+              host, co_host, friends_only, lat, lng, paused_until, invite_token, pinned_message_id, created_at
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+              $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21,
+              $22, NULL, $23, $24, $25, NULL, $26, NULL, $27
+            )`,
+            [
+              id, name, cat, date, time, duration, weekly, desc, place, area, city, country,
+              currency, timezone, spot, tips, icebreaker, JSON.stringify(lang), langLevel, cost, size,
+              currentUserId, friendsOnly, lat, lng, inviteToken, nowTs
+            ]
+          );
 
-        await db.query(
-          'INSERT INTO public.memberships (group_id, user_id, rsvp, joined_at) VALUES ($1, $2, $3, $4)',
-          [id, currentUserId, 'going', nowTs]
-        );
-        await db.query(
-          `INSERT INTO public.session_attendance (group_id, user_id, session_date, rsvp, arrived_at, arrival_note, welcome_buddy)
-           VALUES ($1, $2, $3, 'going', NULL, '', TRUE)`,
-          [id, currentUserId, date]
-        );
-        await db.query(
-          'INSERT INTO public.messages (group_id, user_id, sys, text, created_at) VALUES ($1, NULL, TRUE, $2, $3)',
-          [id, 'Group started. Say hello when the first person joins.', nowTs]
-        );
+          await tx.query(
+            'INSERT INTO public.memberships (group_id, user_id, rsvp, joined_at) VALUES ($1, $2, $3, $4)',
+            [id, currentUserId, 'going', nowTs]
+          );
+          await tx.query(
+            `INSERT INTO public.session_attendance (group_id, user_id, session_date, rsvp, arrived_at, arrival_note, welcome_buddy)
+             VALUES ($1, $2, $3, 'going', NULL, '', TRUE)`,
+            [id, currentUserId, date]
+          );
+          await tx.query(
+            'INSERT INTO public.messages (group_id, user_id, sys, text, created_at) VALUES ($1, NULL, TRUE, $2, $3)',
+            [id, 'Group started. Say hello when the first person joins.', nowTs]
+          );
+        });
 
         if (typeof body.spinoffFrom === 'string' && body.spinoffFrom.trim()) {
           const sourceId = body.spinoffFrom.trim();
@@ -635,21 +633,26 @@ export function createApp(db, opts = {}) {
           if (typeof body.name === 'string' && body.name.trim()) name = body.name.trim().slice(0, 60);
           if (typeof body.desc === 'string') desc = body.desc.trim().slice(0, 200);
           if (typeof body.place === 'string' && body.place.trim()) place = body.place.trim().slice(0, 60);
-          if (typeof body.area === 'string' && body.area.trim()) area = body.area.trim();
+          if (typeof body.area === 'string' && body.area.trim()) area = body.area.trim().slice(0, 60);
           if (typeof body.city === 'string' && body.city.trim()) city = body.city.trim().slice(0, 60);
           if (typeof body.country === 'string' && body.country.trim()) country = normalizeCountryName(body.country, country);
           if (typeof body.currency === 'string' && body.currency.trim()) currency = normalizeCurrency(body.currency, currency);
           if (typeof body.timezone === 'string' && body.timezone.trim()) timezone = normalizeTimezone(body.timezone, timezone);
-          if (typeof body.date === 'string' && body.date.trim()) date = body.date.trim();
-          if (typeof body.time === 'string' && body.time.trim()) time = body.time.trim();
-          if (typeof body.duration === 'number') duration = Math.max(15, Math.min(360, body.duration));
+          if (typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim())) date = body.date.trim();
+          if (typeof body.time === 'string' && /^\d{2}:\d{2}$/.test(body.time.trim())) time = body.time.trim();
+          if (Number.isFinite(body.duration)) duration = Math.max(15, Math.min(360, Math.round(body.duration)));
           if (typeof body.weekly === 'boolean') weekly = body.weekly;
-          if (Array.isArray(body.lang) && body.lang.length) lang = body.lang;
-          if (typeof body.langLevel === 'string') langLevel = body.langLevel;
-          if (typeof body.cost === 'number') cost = Math.max(0, Math.min(100000, Math.round(body.cost)));
-          if (typeof body.size === 'number') size = Math.max(memberCount, Math.min(20, body.size));
+          if (Array.isArray(body.lang)) {
+            const validLangs = body.lang.filter(l => LANGS.includes(l));
+            if (validLangs.length) lang = validLangs;
+          }
+          if (typeof body.langLevel === 'string' && LANG_LEVELS[body.langLevel]) langLevel = body.langLevel;
+          if (Number.isFinite(body.cost)) cost = Math.max(0, Math.min(100000, Math.round(body.cost)));
+          if (Number.isFinite(body.size)) size = Math.max(3, memberCount, Math.min(20, Math.round(body.size)));
           if (typeof body.friendsOnly === 'boolean') friendsOnly = body.friendsOnly;
-          if (typeof body.lat === 'number' && typeof body.lng === 'number') { lat = body.lat; lng = body.lng; }
+          const nextLat = parseCoord(body.lat, 90);
+          const nextLng = parseCoord(body.lng, 180);
+          if (nextLat !== null && nextLng !== null) { lat = nextLat; lng = nextLng; }
         }
 
         await db.query(
@@ -724,69 +727,94 @@ export function createApp(db, opts = {}) {
 
         if (action === 'join' && method === 'POST') {
           const body = await readBody(req);
-          const members = (await db.all('SELECT user_id FROM public.memberships WHERE group_id = $1', [groupId])).map(r => r.user_id);
-          if (members.includes(currentUserId)) return json(res, 200, attachMeta(await getFullState(db, currentUserId, nowTs)));
-          if (group.friendsOnly && group.host !== currentUserId && group.coHost !== currentUserId) {
-            const isFriendOfHost = await db.one(
-              'SELECT 1 FROM public.friendships WHERE user_id = $1 AND friend_id = $2',
-              [currentUserId, group.host]
+          const { alreadyMember } = await db.transaction(async tx => {
+            const locked = await tx.one(
+              'SELECT id, size, host, co_host, friends_only, invite_token FROM public.groups WHERE id = $1 FOR UPDATE',
+              [groupId]
             );
-            const hasValidInvite = typeof body.inviteToken === 'string' && body.inviteToken.trim() && body.inviteToken.trim() === groupRow.invite_token;
-            if (!isFriendOfHost && !hasValidInvite) return json(res, 403, { error: 'This group is friends-only' });
-          }
-          if (members.length >= group.size) return json(res, 409, { error: 'This group is full' });
+            if (!locked) throw new HttpError('Group not found', 404);
+            const members = (await tx.all('SELECT user_id FROM public.memberships WHERE group_id = $1', [groupId])).map(r => r.user_id);
+            if (members.includes(currentUserId)) return { alreadyMember: true };
+            if (locked.friends_only && locked.host !== currentUserId && locked.co_host !== currentUserId) {
+              const isFriendOfHost = await tx.one(
+                'SELECT 1 FROM public.friendships WHERE user_id = $1 AND friend_id = $2',
+                [currentUserId, locked.host]
+              );
+              const hasValidInvite = typeof body.inviteToken === 'string' && body.inviteToken.trim() && body.inviteToken.trim() === locked.invite_token;
+              if (!isFriendOfHost && !hasValidInvite) throw new HttpError('This group is friends-only', 403);
+            }
+            if (members.length >= Number(locked.size)) throw new HttpError('This group is full', 409);
 
-          await db.query(
-            'INSERT INTO public.memberships (group_id, user_id, rsvp, joined_at) VALUES ($1, $2, NULL, $3)',
-            [groupId, currentUserId, nowTs]
-          );
-          await db.query('DELETE FROM public.waitlist WHERE group_id = $1 AND user_id = $2', [groupId, currentUserId]);
-          broadcast({ type: 'state_changed', groupId });
-          return json(res, 200, { ...attachMeta(await getFullState(db, currentUserId, nowTs)), showIntro: true });
+            await tx.query(
+              'INSERT INTO public.memberships (group_id, user_id, rsvp, joined_at) VALUES ($1, $2, NULL, $3)',
+              [groupId, currentUserId, nowTs]
+            );
+            await tx.query('DELETE FROM public.waitlist WHERE group_id = $1 AND user_id = $2', [groupId, currentUserId]);
+            return { alreadyMember: false };
+          });
+          if (!alreadyMember) broadcast({ type: 'state_changed', groupId });
+          return json(res, 200, { ...attachMeta(await getFullState(db, currentUserId, nowTs)), ...(alreadyMember ? {} : { showIntro: true }) });
         }
 
         if (action === 'leave' && method === 'POST') {
-          if (group.host === currentUserId) return json(res, 400, { error: 'Hosts cannot leave their own group' });
-          await db.query('DELETE FROM public.memberships WHERE group_id = $1 AND user_id = $2', [groupId, currentUserId]);
-          await db.query(
-            'DELETE FROM public.session_attendance WHERE group_id = $1 AND user_id = $2 AND session_date >= $3',
-            [groupId, currentUserId, sessDate]
-          );
-          if (group.coHost === currentUserId) {
-            await db.query('UPDATE public.groups SET co_host = NULL WHERE id = $1', [groupId]);
-          }
-          await db.query(
-            `DELETE FROM public.plan_participants
-             WHERE user_id = $1 AND message_id IN (SELECT id FROM public.messages WHERE group_id = $2)`,
-            [currentUserId, groupId]
-          );
-
-          const next = await db.one(
-            'SELECT user_id FROM public.waitlist WHERE group_id = $1 ORDER BY joined_at ASC LIMIT 1',
-            [groupId]
-          );
-          if (next) {
-            await db.query(
-              'INSERT INTO public.memberships (group_id, user_id, rsvp, joined_at) VALUES ($1, $2, NULL, $3)',
-              [groupId, next.user_id, nowTs]
+          const removedMember = await db.transaction(async tx => {
+            const locked = await tx.one(
+              'SELECT id, name, size, host, co_host FROM public.groups WHERE id = $1 FOR UPDATE',
+              [groupId]
             );
-            await db.query('DELETE FROM public.waitlist WHERE group_id = $1 AND user_id = $2', [groupId, next.user_id]);
-            const promotedUser = await db.one('SELECT name FROM public.users WHERE id = $1', [next.user_id]);
-            await db.query(
-              'INSERT INTO public.messages (group_id, user_id, sys, text, created_at) VALUES ($1, NULL, TRUE, $2, $3)',
-              [groupId, `${promotedUser?.name || 'Someone'} joined from the waitlist.`, nowTs]
-            );
-            await createNotification(db, {
-              userId: next.user_id,
-              type: 'waitlist_promoted',
-              groupId,
-              title: `Spot opened in ${group.name}!`,
-              body: `You moved off the waitlist and are now in the group. Tap Going or Skip for ${sessDate}.`,
-              link: `#group-${groupId}`
-            });
-          }
+            if (!locked) throw new HttpError('Group not found', 404);
+            if (locked.host === currentUserId) throw new HttpError('Hosts cannot leave their own group', 400);
 
-          broadcast({ type: 'state_changed', groupId });
+            const removed = await tx.query(
+              'DELETE FROM public.memberships WHERE group_id = $1 AND user_id = $2',
+              [groupId, currentUserId]
+            );
+            if (removed.rowCount === 0) return false;
+
+            await tx.query(
+              'DELETE FROM public.session_attendance WHERE group_id = $1 AND user_id = $2 AND session_date >= $3',
+              [groupId, currentUserId, sessDate]
+            );
+            if (locked.co_host === currentUserId) {
+              await tx.query('UPDATE public.groups SET co_host = NULL WHERE id = $1', [groupId]);
+            }
+            await tx.query(
+              `DELETE FROM public.plan_participants
+               WHERE user_id = $1 AND message_id IN (SELECT id FROM public.messages WHERE group_id = $2)`,
+              [currentUserId, groupId]
+            );
+
+            const cntRow = await tx.one('SELECT COUNT(*)::int AS c FROM public.memberships WHERE group_id = $1', [groupId]);
+            if (Number(cntRow?.c || 0) < Number(locked.size)) {
+              const next = await tx.one(
+                'SELECT user_id FROM public.waitlist WHERE group_id = $1 ORDER BY joined_at ASC LIMIT 1',
+                [groupId]
+              );
+              if (next) {
+                await tx.query(
+                  'INSERT INTO public.memberships (group_id, user_id, rsvp, joined_at) VALUES ($1, $2, NULL, $3)',
+                  [groupId, next.user_id, nowTs]
+                );
+                await tx.query('DELETE FROM public.waitlist WHERE group_id = $1 AND user_id = $2', [groupId, next.user_id]);
+                const promotedUser = await tx.one('SELECT name FROM public.users WHERE id = $1', [next.user_id]);
+                await tx.query(
+                  'INSERT INTO public.messages (group_id, user_id, sys, text, created_at) VALUES ($1, NULL, TRUE, $2, $3)',
+                  [groupId, `${promotedUser?.name || 'Someone'} joined from the waitlist.`, nowTs]
+                );
+                await createNotification(tx, {
+                  userId: next.user_id,
+                  type: 'waitlist_promoted',
+                  groupId,
+                  title: `Spot opened in ${locked.name}!`,
+                  body: `You moved off the waitlist and are now in the group. Tap Going or Skip for ${sessDate}.`,
+                  link: `#group-${groupId}`
+                });
+              }
+            }
+            return true;
+          });
+
+          if (removedMember) broadcast({ type: 'state_changed', groupId });
           return json(res, 200, attachMeta(await getFullState(db, currentUserId, nowTs)));
         }
 
@@ -1039,23 +1067,37 @@ export function createApp(db, opts = {}) {
           const targetId = String(body.userId || '').trim();
           if (!targetId) return json(res, 400, { error: 'userId is required' });
           if (targetId === group.host) return json(res, 400, { error: 'Cannot remove the host' });
-          const isMemberCheck = await db.one(
-            'SELECT 1 FROM public.memberships WHERE group_id = $1 AND user_id = $2',
-            [groupId, targetId]
-          );
-          if (!isMemberCheck) return json(res, 400, { error: 'User is not a member' });
 
-          await db.query('DELETE FROM public.memberships WHERE group_id = $1 AND user_id = $2', [groupId, targetId]);
-          await db.query(
-            `DELETE FROM public.plan_participants
-             WHERE user_id = $1 AND message_id IN (SELECT id FROM public.messages WHERE group_id = $2)`,
-            [targetId, groupId]
-          );
-          const kicked = await db.one('SELECT name FROM public.users WHERE id = $1', [targetId]);
-          await db.query(
-            'INSERT INTO public.messages (group_id, user_id, sys, text, created_at) VALUES ($1, NULL, TRUE, $2, $3)',
-            [groupId, `${kicked?.name || 'A member'} left the group.`, nowTs]
-          );
+          await db.transaction(async tx => {
+            const locked = await tx.one('SELECT host, co_host FROM public.groups WHERE id = $1 FOR UPDATE', [groupId]);
+            if (!locked) throw new HttpError('Group not found', 404);
+            if (locked.host !== currentUserId) throw new HttpError('Only the host can remove members', 403);
+            if (targetId === locked.host) throw new HttpError('Cannot remove the host', 400);
+
+            const removed = await tx.query(
+              'DELETE FROM public.memberships WHERE group_id = $1 AND user_id = $2',
+              [groupId, targetId]
+            );
+            if (removed.rowCount === 0) throw new HttpError('User is not a member', 400);
+
+            if (locked.co_host === targetId) {
+              await tx.query('UPDATE public.groups SET co_host = NULL WHERE id = $1', [groupId]);
+            }
+            await tx.query(
+              'DELETE FROM public.session_attendance WHERE group_id = $1 AND user_id = $2 AND session_date >= $3',
+              [groupId, targetId, sessDate]
+            );
+            await tx.query(
+              `DELETE FROM public.plan_participants
+               WHERE user_id = $1 AND message_id IN (SELECT id FROM public.messages WHERE group_id = $2)`,
+              [targetId, groupId]
+            );
+            const kicked = await tx.one('SELECT name FROM public.users WHERE id = $1', [targetId]);
+            await tx.query(
+              'INSERT INTO public.messages (group_id, user_id, sys, text, created_at) VALUES ($1, NULL, TRUE, $2, $3)',
+              [groupId, `${kicked?.name || 'A member'} left the group.`, nowTs]
+            );
+          });
           broadcast({ type: 'state_changed', groupId });
           return json(res, 200, attachMeta(await getFullState(db, currentUserId, nowTs)));
         }
@@ -1420,7 +1462,7 @@ export function createApp(db, opts = {}) {
       if (method === 'GET' && !path.startsWith('/api/')) {
         const cleanPath = path === '/' ? '/index.html' : path;
         const fullPath = resolve(PUBLIC_DIR, '.' + cleanPath);
-        if (!fullPath.startsWith(PUBLIC_DIR)) {
+        if (fullPath !== PUBLIC_DIR && !fullPath.startsWith(PUBLIC_DIR + sep)) {
           res.writeHead(403);
           return res.end('Forbidden');
         }
@@ -1438,6 +1480,20 @@ export function createApp(db, opts = {}) {
 
       return json(res, 404, { error: 'Not found' });
     } catch (err) {
+      if (res.headersSent) {
+        if (!(err instanceof AuthError) && !(err instanceof HttpError)) {
+          emitLog({
+            level: 'error',
+            id: reqId,
+            method,
+            path: redactPath(path),
+            msg: err?.message || String(err),
+            stack: err?.stack
+          });
+        }
+        res.end();
+        return;
+      }
       if (err instanceof AuthError) {
         const hdrs = err.status === 401 ? { 'WWW-Authenticate': 'Bearer realm="common-app"' } : {};
         return json(res, err.status, { error: err.message, code: err.code }, hdrs);

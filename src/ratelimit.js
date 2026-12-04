@@ -1,7 +1,4 @@
-/**
- * Minimal in-memory fixed-window rate limiter (single-instance).
- * For multi-instance deployments swap the Map for a shared store such as Redis.
- */
+// shortcut: in-memory per-process limiter, swap for Redis when running >1 instance
 export function createRateLimiter({ windowMs = 60_000, max = 100, now = () => Date.now(), maxKeys = 10_000 } = {}) {
   const hits = new Map();
 

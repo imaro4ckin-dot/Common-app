@@ -81,6 +81,18 @@ export function startView() {
   </div>`;
 }
 
+function nearestArea(lat, lng, fallback) {
+  let area = fallback;
+  if (lat && lng) {
+    let best = Infinity;
+    for (const [name, [aLat, aLng]] of Object.entries(AREAS)) {
+      const d = (lat - aLat) ** 2 + (lng - aLng) ** 2;
+      if (d < best) { best = d; if (d < 0.01) area = name; }
+    }
+  }
+  return area;
+}
+
 export function formGroup() {
   const f = document.getElementById('start-form');
   if (!f) return null;
@@ -92,14 +104,7 @@ export function formGroup() {
   const lng = ui.startLng || Number(fd.get('lng')) || null;
   const city = String(fd.get('city') || '').trim() || state.me?.city || 'Heidelberg';
   const country = String(fd.get('country') || '').trim() || state.me?.country || 'Germany';
-  let area = city === (state.me?.city || 'Heidelberg') ? (state.me?.area || 'Altstadt') : city;
-  if (lat && lng) {
-    let best = Infinity;
-    for (const [name, [aLat, aLng]] of Object.entries(AREAS)) {
-      const d = (lat - aLat) ** 2 + (lng - aLng) ** 2;
-      if (d < best) { best = d; if (d < 0.01) area = name; }
-    }
-  }
+  const area = nearestArea(lat, lng, city === (state.me?.city || 'Heidelberg') ? (state.me?.area || 'Altstadt') : city);
   return {
     id: 'preview',
     name: String(fd.get('name') || '').trim() || 'Your new weekly group',
@@ -151,14 +156,7 @@ export function formEditGroup(g) {
   const lng = ui.editLng || g.lng;
   const city = String(fd.get('city') || '').trim() || g.city || 'Heidelberg';
   const country = String(fd.get('country') || '').trim() || g.country || 'Germany';
-  let area = city === (g.city || 'Heidelberg') ? g.area : city;
-  if (lat && lng) {
-    let bestD = Infinity;
-    for (const [name, [aLat, aLng]] of Object.entries(AREAS)) {
-      const d = (lat - aLat) ** 2 + (lng - aLng) ** 2;
-      if (d < bestD) { bestD = d; if (d < 0.01) area = name; }
-    }
-  }
+  const area = nearestArea(lat, lng, city === (g.city || 'Heidelberg') ? g.area : city);
   return {
     id: 'preview',
     name: String(fd.get('name') || '').trim() || g.name,

@@ -59,7 +59,8 @@ function toggleTheme() {
 function route() {
   const raw = location.hash.slice(1);
   const [pathPart, queryPart = ''] = raw.split('?');
-  const h = decodeURIComponent(pathPart);
+  let h = pathPart;
+  try { h = decodeURIComponent(pathPart); } catch {}
   const params = new URLSearchParams(queryPart);
   if (h.startsWith('group-')) {
     const gid = h.slice(6);

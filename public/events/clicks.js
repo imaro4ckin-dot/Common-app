@@ -36,6 +36,12 @@ import {
   toast
 } from '../sheets.js';
 
+function groupShareUrl(g) {
+  return g.friendsOnly && g.inviteToken
+    ? `${location.origin}/g/${encodeURIComponent(g.id)}?invite=${encodeURIComponent(g.inviteToken)}`
+    : `${location.origin}/g/${encodeURIComponent(g.id)}`;
+}
+
 export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, toggleTheme, onLiveUpdate }) {
   document.addEventListener('click', async e => {
     const t = e.target.closest('[data-act]');
@@ -133,18 +139,13 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
         }
         case 'copy-invite': {
           if (!g) break;
-          const link = g.friendsOnly && g.inviteToken
-            ? `${location.origin}/g/${encodeURIComponent(g.id)}?invite=${encodeURIComponent(g.inviteToken)}`
-            : `${location.origin}/g/${encodeURIComponent(g.id)}`;
-          await navigator.clipboard?.writeText(link).catch(() => {});
+          await navigator.clipboard?.writeText(groupShareUrl(g)).catch(() => {});
           toast(g.friendsOnly ? 'Private invite link copied.' : 'Share link copied.');
           break;
         }
         case 'copy-invite-msg': {
           if (!g) break;
-          const link = g.friendsOnly && g.inviteToken
-            ? `${location.origin}/g/${encodeURIComponent(g.id)}?invite=${encodeURIComponent(g.inviteToken)}`
-            : `${location.origin}/g/${encodeURIComponent(g.id)}`;
+          const link = groupShareUrl(g);
           const spotsLeft = Math.max(0, g.size - g.members.length);
           const spotsLine = spotsLeft > 0
             ? `${spotsLeft} ${spotsLeft === 1 ? 'spot' : 'spots'} left`
