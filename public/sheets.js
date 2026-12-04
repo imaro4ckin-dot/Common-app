@@ -21,15 +21,43 @@ import {
 /* Toast */
 const toastEl = document.getElementById('toast');
 let toastTimer;
+let toastHideTimer;
+let toastRemaining = 0;
+let toastStartedAt = 0;
+
+function closeToast() {
+  if (!toastEl) return;
+  toastEl.dataset.open = 'false';
+  clearTimeout(toastHideTimer);
+  toastHideTimer = setTimeout(() => { toastEl.hidden = true; }, 260);
+}
+
+function scheduleToastClose(ms) {
+  clearTimeout(toastTimer);
+  toastRemaining = ms;
+  toastStartedAt = Date.now();
+  toastTimer = setTimeout(closeToast, ms);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!toastEl || toastEl.hidden || toastEl.dataset.open !== 'true') return;
+  if (document.hidden) {
+    clearTimeout(toastTimer);
+    toastRemaining = Math.max(400, toastRemaining - (Date.now() - toastStartedAt));
+  } else if (toastRemaining > 0) {
+    scheduleToastClose(toastRemaining);
+  }
+});
 
 export function toast(msg) {
   if (!toastEl) return;
   clearTimeout(toastTimer);
-  toastEl.hidden = true;
+  clearTimeout(toastHideTimer);
   toastEl.textContent = msg;
+  toastEl.hidden = false;
   requestAnimationFrame(() => {
-    toastEl.hidden = false;
-    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3200);
+    toastEl.dataset.open = 'true';
+    scheduleToastClose(3200);
   });
 }
 

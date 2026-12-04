@@ -170,6 +170,7 @@ function aiConciergeCard() {
       </div>
     </form>
     <div class="ai-prompts">${AI_PROMPTS.map(p => `<button type="button" class="chip" data-act="ai-prompt" data-prompt="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    ${ui.aiLoading ? '<div class="ai-loading-bar" role="status" aria-label="Searching for matching groups"></div>' : ''}
     ${outputHtml}
   </section>`;
 }

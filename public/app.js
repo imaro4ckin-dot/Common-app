@@ -204,12 +204,15 @@ function render() {
     const h1 = main.querySelector('h1');
     if (h1 && lastKey) h1.focus({ preventScroll: true });
     ui.toChat = false;
-  } else if (focusKey) {
-    const el = main.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
-    if (el) {
-      el.focus({ preventScroll: true });
-      if (savedSelStart !== null && typeof el.setSelectionRange === 'function') {
-        el.setSelectionRange(savedSelStart, savedSelStart);
+  } else {
+    main.classList.remove('view-enter');
+    if (focusKey) {
+      const el = main.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
+      if (el) {
+        el.focus({ preventScroll: true });
+        if (savedSelStart !== null && typeof el.setSelectionRange === 'function') {
+          el.setSelectionRange(savedSelStart, savedSelStart);
+        }
       }
     }
   }
