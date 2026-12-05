@@ -337,7 +337,16 @@ export function groupView(g) {
     footerActions = `<div class="g-leave g-footer-actions">${leavePart}${reportPart}</div>`;
   }
 
-  return `<a class="back" href="#discover">${svg('back', 18)}All groups</a>${pauseBanner}<div class="group-layout">${head}${act}${side}${chat}${footerActions}</div>`;
+  const spotsLeft = Math.max(0, g.size - g.members.length);
+  const stickyAction = member
+    ? `<div class="gsb-meta"><strong>${esc(fmt(s, { weekday: 'short', day: 'numeric', month: 'short' }))} · ${esc(g.time)}</strong><span>${going} going</span></div>${rsvpSeg(g, true)}`
+    : !signedIn
+      ? `<div class="gsb-meta"><strong>${full ? 'Group full' : `${spotsLeft} ${spotsLeft === 1 ? 'spot' : 'spots'} left`}</strong><span>${esc(cost(g))}</span></div><button type="button" class="btn btn-primary btn-sm" data-act="signup">Sign up to ${full ? 'waitlist' : 'join'}</button>`
+      : full
+        ? `<div class="gsb-meta"><strong>${onWl ? `Waitlist #${g.waitlistPos}` : 'Group full'}</strong><span>${wlCount} waiting</span></div><button type="button" class="btn ${onWl ? 'btn-going' : 'btn-secondary'} btn-sm" data-act="waitlist" data-id="${g.id}">${onWl ? 'On waitlist' : 'Join waitlist'}</button>`
+        : `<div class="gsb-meta"><strong>${spotsLeft} ${spotsLeft === 1 ? 'spot' : 'spots'} left</strong><span>${esc(cost(g))}</span></div><button type="button" class="btn btn-primary btn-sm" data-act="join" data-id="${g.id}">Join group</button>`;
+
+  return `<a class="back" href="#discover">${svg('back', 18)}All groups</a>${pauseBanner}<div class="group-layout">${head}${act}${side}${chat}${footerActions}</div><div class="group-sticky-bar" aria-label="Quick meetup action">${stickyAction}</div>`;
 }
 
 export function invitePreviewView(invite) {

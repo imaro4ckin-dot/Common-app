@@ -113,6 +113,14 @@ export function bindFormEvents({ route, render }) {
   document.addEventListener('submit', async e => {
     const f = e.target;
     e.preventDefault();
+    if (f.dataset.busy === '1') return;
+    const submitBtn = f.querySelector('button[type="submit"]');
+    const manageBtn = Boolean(submitBtn && f.id !== 'profile-form' && f.id !== 'ai-concierge-form');
+    f.dataset.busy = '1';
+    if (manageBtn) {
+      submitBtn.disabled = true;
+      submitBtn.setAttribute('aria-busy', 'true');
+    }
     try {
       if (f.id === 'chat-form') {
         const text = f.elements.text.value.trim();
@@ -292,6 +300,12 @@ export function bindFormEvents({ route, render }) {
       }
     } catch (err) {
       toast(err.message);
+    } finally {
+      delete f.dataset.busy;
+      if (manageBtn && submitBtn.isConnected) {
+        submitBtn.disabled = false;
+        submitBtn.removeAttribute('aria-busy');
+      }
     }
   });
 }

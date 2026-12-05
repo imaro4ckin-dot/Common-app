@@ -27,6 +27,8 @@ let toastStartedAt = 0;
 
 function closeToast() {
   if (!toastEl) return;
+  clearTimeout(toastTimer);
+  toastRemaining = 0;
   toastEl.dataset.open = 'false';
   clearTimeout(toastHideTimer);
   toastHideTimer = setTimeout(() => { toastEl.hidden = true; }, 260);
@@ -39,25 +41,52 @@ function scheduleToastClose(ms) {
   toastTimer = setTimeout(closeToast, ms);
 }
 
+function pauseToastTimer() {
+  if (!toastEl || toastEl.hidden || toastEl.dataset.open !== 'true' || toastRemaining <= 0) return;
+  clearTimeout(toastTimer);
+  toastRemaining = Math.max(400, toastRemaining - (Date.now() - toastStartedAt));
+}
+
+function resumeToastTimer() {
+  if (!toastEl || toastEl.hidden || toastEl.dataset.open !== 'true' || toastRemaining <= 0) return;
+  scheduleToastClose(toastRemaining);
+}
+
 document.addEventListener('visibilitychange', () => {
-  if (!toastEl || toastEl.hidden || toastEl.dataset.open !== 'true') return;
-  if (document.hidden) {
-    clearTimeout(toastTimer);
-    toastRemaining = Math.max(400, toastRemaining - (Date.now() - toastStartedAt));
-  } else if (toastRemaining > 0) {
-    scheduleToastClose(toastRemaining);
-  }
+  if (document.hidden) pauseToastTimer();
+  else resumeToastTimer();
 });
 
-export function toast(msg) {
+if (toastEl) {
+  toastEl.addEventListener('mouseenter', pauseToastTimer);
+  toastEl.addEventListener('mouseleave', resumeToastTimer);
+}
+
+export function toast(msg, opts = {}) {
   if (!toastEl) return;
   clearTimeout(toastTimer);
   clearTimeout(toastHideTimer);
-  toastEl.textContent = msg;
+  const textSpan = document.createElement('span');
+  textSpan.className = 'toast-msg';
+  textSpan.textContent = msg;
+  const nodes = [textSpan];
+  if (opts.actionLabel && typeof opts.onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-act';
+    btn.textContent = opts.actionLabel;
+    btn.addEventListener('click', () => {
+      closeToast();
+      opts.onAction();
+    });
+    nodes.push(btn);
+  }
+  toastEl.replaceChildren(...nodes);
   toastEl.hidden = false;
+  const duration = opts.duration || (opts.actionLabel ? 5000 : 3200);
   requestAnimationFrame(() => {
     toastEl.dataset.open = 'true';
-    scheduleToastClose(3200);
+    scheduleToastClose(duration);
   });
 }
 

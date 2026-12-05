@@ -403,7 +403,23 @@ bindClickEvents({ main, render, renderTopUtils, resetLastKey: () => { lastKey = 
 bindFormEvents({ route, render });
 window.addEventListener('hashchange', render);
 
+function renderBootSkeleton() {
+  if (!main) return;
+  const cards = Array.from({ length: 4 }, () => `
+    <div class="panel skel-card" aria-hidden="true">
+      <div class="skel-line w-40"></div>
+      <div class="skel-line w-75 lg"></div>
+      <div class="skel-line w-60"></div>
+      <div class="skel-line w-50"></div>
+    </div>`).join('');
+  main.innerHTML = `<div class="skel-head" aria-busy="true" aria-label="Loading groups">
+    <div class="skel-line w-60 lg"></div>
+    <div class="skel-line w-40"></div>
+  </div><div class="results">${cards}</div>`;
+}
+
 async function boot() {
+  renderBootSkeleton();
   await initAuth();
   await loadState();
 }

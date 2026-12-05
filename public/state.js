@@ -42,6 +42,7 @@ export const ui = {
   sort: 'suggested',
   friendsOnly: false,
   newHereOnly: false,
+  filtersOpen: false,
   view: 'list',
   pin: null,
   leave: false,

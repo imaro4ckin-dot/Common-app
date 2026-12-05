@@ -42,11 +42,26 @@ function groupShareUrl(g) {
     : `${location.origin}/g/${encodeURIComponent(g.id)}`;
 }
 
+const ASYNC_ACTS = new Set([
+  'join', 'join-invite', 'rsvp', 'leave-confirm', 'plan-in',
+  'arrive', 'arrive-note', 'welcome-buddy', 'waitlist', 'rate',
+  'pause', 'cohost-confirm', 'transfer-confirm', 'kick-confirm',
+  'delete-confirm', 'toggle-friend', 'toggle-block', 'wish',
+  'msg-react', 'msg-pin', 'msg-delete', 'rotate-invite', 'rotate-cal',
+  'ob-next', 'delete-account-confirm', 'reset'
+]);
+
 export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, toggleTheme, onLiveUpdate }) {
   document.addEventListener('click', async e => {
     const t = e.target.closest('[data-act]');
     if (!t) return;
     const act = t.dataset.act;
+    if (ASYNC_ACTS.has(act)) {
+      if (t.dataset.busy === '1') return;
+      t.dataset.busy = '1';
+      t.setAttribute('aria-busy', 'true');
+      if (t.tagName === 'BUTTON') t.disabled = true;
+    }
     const g = t.dataset.id ? byId(t.dataset.id) : null;
 
     try {
@@ -73,6 +88,7 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
         case 'pin': ui.pin = t.dataset.id; render(); break;
         case 'toggle-friends': ui.friendsOnly = !ui.friendsOnly; ui.pin = null; render(); break;
         case 'toggle-new-here': ui.newHereOnly = !ui.newHereOnly; ui.pin = null; render(); break;
+        case 'toggle-filters': ui.filtersOpen = !ui.filtersOpen; render(); break;
         case 'clear':
           ui.cat = 'all';
           ui.lang = 'any';
@@ -83,6 +99,7 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
           ui.search = '';
           ui.friendsOnly = false;
           ui.newHereOnly = false;
+          ui.filtersOpen = false;
           render();
           break;
         case 'all-countries': ui.country = 'any'; ui.countryPicked = true; ui.city = 'any'; ui.pin = null; render(); break;
@@ -232,10 +249,34 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
           break;
         case 'msg-delete': {
           if (!g) break;
+          const mid = Number(t.dataset.mid);
+          const deletedMsg = g.chat?.find(m => m.id === mid);
+          const canUndo = Boolean(deletedMsg && !deletedMsg.sys && !deletedMsg.plan && deletedMsg.text && deletedMsg.from === state.me?.id);
           mergeState(await api(`/api/groups/${encodeURIComponent(g.id)}/messages/${encodeURIComponent(t.dataset.mid)}`, { method: 'DELETE' }));
-          if (ui.editingMsgId === Number(t.dataset.mid)) ui.editingMsgId = null;
+          if (ui.editingMsgId === mid) ui.editingMsgId = null;
           render();
-          toast('Message deleted.');
+          if (canUndo) {
+            const gid = g.id;
+            const restoredText = deletedMsg.text;
+            toast('Message deleted.', {
+              actionLabel: 'Undo',
+              duration: 5500,
+              onAction: async () => {
+                try {
+                  mergeState(await api(`/api/groups/${encodeURIComponent(gid)}/messages`, {
+                    method: 'POST',
+                    body: JSON.stringify({ text: restoredText })
+                  }));
+                  render();
+                  toast('Message restored.');
+                } catch (err) {
+                  toast(err.message);
+                }
+              }
+            });
+          } else {
+            toast('Message deleted.');
+          }
           break;
         }
 
@@ -373,12 +414,26 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
           ui.leave = false; render();
           main.querySelector('[data-key="leave"]')?.focus();
           break;
-        case 'leave-confirm':
+        case 'leave-confirm': {
           if (!g) break;
-          mergeState(await api(`/api/groups/${encodeURIComponent(g.id)}/leave`, { method: 'POST' }));
+          const leftGroup = g;
+          mergeState(await api(`/api/groups/${encodeURIComponent(leftGroup.id)}/leave`, { method: 'POST' }));
           ui.leave = false; render();
-          toast(`You left ${g.name}.`);
+          toast(`You left ${leftGroup.name}.`, {
+            actionLabel: 'Undo',
+            duration: 5500,
+            onAction: async () => {
+              try {
+                mergeState(await api(`/api/groups/${encodeURIComponent(leftGroup.id)}/join`, { method: 'POST' }));
+                render();
+                toast(`Rejoined ${leftGroup.name}.`);
+              } catch (err) {
+                toast(err.message);
+              }
+            }
+          });
           break;
+        }
 
         case 'plan-toggle':
           ui.plan = !ui.plan; render();
@@ -591,6 +646,12 @@ export function bindClickEvents({ main, render, renderTopUtils, resetLastKey, to
       }
     } catch (err) {
       toast(err.message);
+    } finally {
+      if (ASYNC_ACTS.has(act) && t.isConnected) {
+        delete t.dataset.busy;
+        t.removeAttribute('aria-busy');
+        if (t.tagName === 'BUTTON') t.disabled = false;
+      }
     }
   });
 }

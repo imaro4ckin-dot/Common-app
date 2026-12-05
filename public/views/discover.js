@@ -156,7 +156,9 @@ function aiConciergeCard() {
     </div>`;
   }
 
-  return `<section class="panel ai-concierge" aria-labelledby="ai-h">
+  const expanded = Boolean(ui.aiQuery || ui.aiResult || ui.aiError || ui.aiLoading);
+
+  return `<section class="panel ai-concierge" data-expanded="${expanded}" aria-labelledby="ai-h">
     <div class="ai-head">
       <div class="ai-title">${svg('spark', 18)}<h2 id="ai-h">Ask Common AI</h2></div>
       <span class="ai-badge">${esc(badge)}</span>
@@ -165,7 +167,7 @@ function aiConciergeCard() {
       <label class="sr-only" for="ai-query">Describe the meetup you want</label>
       <input type="text" id="ai-query" name="query" data-key="ai-query" maxlength="240" value="${esc(ui.aiQuery)}" placeholder="Describe what you're looking for — e.g. chill weekday run or free coffee chat…">
       <div class="ai-form-btns">
-        <button type="submit" class="btn btn-primary btn-sm"${ui.aiLoading ? ' disabled' : ''}>${svg('spark', 15)}${ui.aiLoading ? 'Thinking…' : 'Ask AI'}</button>
+        <button type="submit" class="btn btn-primary btn-sm"${ui.aiLoading ? ' disabled aria-busy="true"' : ''}>${svg('spark', 15)}${ui.aiLoading ? 'Thinking…' : 'Ask AI'}</button>
         ${(ui.aiResult || ui.aiError) ? '<button type="button" class="btn btn-secondary btn-sm" data-act="ai-clear">Clear</button>' : ''}
       </div>
     </form>
@@ -180,6 +182,8 @@ export function discoverView() {
   const mine = joinedGroups();
   const extra = ui.cat !== 'all' && !FAV.includes(ui.cat) ? chip(ui.cat, CATS[ui.cat].label, ui.cat) : '';
   const opts = (arr, cur) => arr.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${l}</option>`).join('');
+
+  const extraFilterCount = (ui.lang !== 'any' ? 1 : 0) + (ui.dist !== 'any' ? 1 : 0) + (state.authenticated && ui.sort !== 'suggested' ? 1 : 0);
 
   const toolbar = `<div class="toolbar">
     <div class="chips" role="group" aria-label="Activity">
@@ -198,10 +202,13 @@ export function discoverView() {
       </label>
       <label class="select"><span class="sr-only">Country</span><select id="f-country" data-filter="country" data-key="f-country">${countryFilterOptions()}</select></label>
       <label class="select"><span class="sr-only">City</span><select id="f-city" data-filter="city" data-key="f-city">${cityFilterOptions()}</select></label>
-      <label class="select"><span class="sr-only">Sort</span><select id="f-sort" data-filter="sort" data-key="f-sort">${opts(state.authenticated ? [['suggested', 'Suggested for you'], ['closest', 'Closest first']] : [['closest', 'Closest first']], state.authenticated ? ui.sort : 'closest')}</select></label>
-      <label class="select"><span class="sr-only">Language</span><select id="f-lang" data-filter="lang" data-key="f-lang">${opts([['any', 'Any language'], ...LANGS.map(l => [l, l])], ui.lang)}</select></label>
-      <label class="select"><span class="sr-only">Distance</span><select id="f-dist" data-filter="dist" data-key="f-dist">${opts([['any', 'Any distance'], ['1', 'Within 1 km'], ['2', 'Within 2 km'], ['3', 'Within 3 km'], ['10', 'Within 10 km'], ['50', 'Within 50 km']], ui.dist)}</select></label>
       <div class="seg" role="group" aria-label="Show as"><button type="button" data-act="view" data-val="list" data-key="v-list" aria-pressed="${ui.view === 'list'}">${svg('list', 16)}List</button><button type="button" data-act="view" data-val="map" data-key="v-map" aria-pressed="${ui.view === 'map'}">${svg('map', 16)}Map</button></div>
+      <button type="button" class="chip filters-toggle" data-act="toggle-filters" aria-expanded="${Boolean(ui.filtersOpen)}">${svg('grid', 15)}Filters${extraFilterCount ? `<span class="nav-count">${extraFilterCount}</span>` : ''}</button>
+      <div class="tools-extra" data-open="${Boolean(ui.filtersOpen)}">
+        <label class="select"><span class="sr-only">Sort</span><select id="f-sort" data-filter="sort" data-key="f-sort">${opts(state.authenticated ? [['suggested', 'Suggested for you'], ['closest', 'Closest first']] : [['closest', 'Closest first']], state.authenticated ? ui.sort : 'closest')}</select></label>
+        <label class="select"><span class="sr-only">Language</span><select id="f-lang" data-filter="lang" data-key="f-lang">${opts([['any', 'Any language'], ...LANGS.map(l => [l, l])], ui.lang)}</select></label>
+        <label class="select"><span class="sr-only">Distance</span><select id="f-dist" data-filter="dist" data-key="f-dist">${opts([['any', 'Any distance'], ['1', 'Within 1 km'], ['2', 'Within 2 km'], ['3', 'Within 3 km'], ['10', 'Within 10 km'], ['50', 'Within 50 km']], ui.dist)}</select></label>
+      </div>
     </div>
   </div>`;
 
@@ -211,7 +218,7 @@ export function discoverView() {
   const locationTag = ui.city !== 'any'
     ? ` in ${esc(ui.city)}${ui.country !== 'any' ? `, ${esc(ui.country)}` : ''}`
     : (ui.country !== 'any' ? ` in ${esc(ui.country)}` : '');
-  const line = `<div class="result-line"><span>${list.length} ${list.length === 1 ? 'group' : 'groups'}${ui.cat !== 'all' ? ' for ' + CATS[ui.cat].label.toLowerCase() : ''}${locationTag} · ${sortSummary}</span></div>`;
+  const line = `<div class="result-line" aria-live="polite"><span>${list.length} ${list.length === 1 ? 'group' : 'groups'}${ui.cat !== 'all' ? ' for ' + CATS[ui.cat].label.toLowerCase() : ''}${locationTag} · ${sortSummary}</span></div>`;
 
   const wishKey = ui.cat;
   const wishCount = ui.cat !== 'all' ? (state.wishCounts?.[wishKey] || 0) : 0;
