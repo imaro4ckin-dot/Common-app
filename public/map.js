@@ -204,7 +204,7 @@ export function initMiniMap(g, youCoords) {
   });
 }
 
-export function cleanupMap(containerId) {
+function cleanupMap(containerId) {
   if (maps.has(containerId)) {
     safeRemoveMap(maps.get(containerId));
     maps.delete(containerId);
@@ -302,7 +302,7 @@ export async function geocodePlace({ country = '', city = '', area = '' } = {}) 
   return null;
 }
 
-export async function reverseGeocode(lat, lng) {
+async function reverseGeocode(lat, lng) {
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&format=json&addressdetails=1&accept-language=en`;
     const r = await fetchJsonWithTimeout(url, 3500);

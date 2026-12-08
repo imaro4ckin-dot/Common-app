@@ -27,7 +27,7 @@ import {
 
 const QUICK_REACTIONS = ['👍', '🎉', '👋', '❤️'];
 
-export function msgHTML(m, g) {
+function msgHTML(m, g) {
   const timeTxt = m.ts ? relTime(m.ts) : '';
   if (m.sys) {
     return `<li class="msg-sys">${esc(m.text)}${timeTxt ? ` <span class="msg-time">· ${esc(timeTxt)}</span>` : ''}</li>`;
@@ -107,17 +107,25 @@ export function groupView(g) {
 
   const langBadge = `${langs(g)}${g.langLevel && g.langLevel !== 'all' ? ` · ${LANG_LEVELS[g.langLevel]}` : ''}`;
 
+  const spotsLeft = Math.max(0, g.size - g.members.length);
+  const spotBadge = spotsLeft > 0
+    ? `<span class="badge-spots">${spotsLeft} ${spotsLeft === 1 ? 'spot' : 'spots'} left</span>`
+    : '<span class="badge-full">Full</span>';
   const canShare = !g.friendsOnly || Boolean(g.inviteToken);
   const head = `<section class="panel g-head" style="--cat:${c.hue}">
-    <div class="g-head-row">
-      <div class="g-title"><span class="cat-tile lg">${svg(g.cat, 28)}</span><div><p class="g-kicker">${c.label} · ${g.distKm.toFixed(1)} km from you</p><h1 tabindex="-1">${esc(g.name)}</h1></div></div>
+    <div class="g-head-band">
+      <div class="g-title"><span class="cat-tile lg">${svg(g.cat, 26)}</span><div><p class="g-kicker">${c.label} · ${g.distKm.toFixed(1)} km from you</p><p class="muted" style="font-size:13px">${g.weekly ? 'Weekly recurring' : 'One-off meetup'} · ${g.members.length}/${g.size} members</p></div></div>
+      ${spotBadge}
+    </div>
+    <div class="g-head-body">
+      <h1 tabindex="-1">${esc(g.name)}</h1>
+      <p class="g-desc">${esc(g.desc)}</p>
+      <div class="tags"><span class="tag">${svg('clock', 14)}${esc(when(g))}</span><span class="tag">${svg('globe', 14)}${esc(langBadge)}</span><span class="tag">${svg('euro', 14)}${esc(cost(g))}</span>${g.friendsOnly ? `<span class="badge-friend">${svg('heart', 12)}Friends only</span>` : ''}${nn ? `<span class="badge-new">${nn} new here</span>` : ''}</div>
       ${canShare ? `<div class="g-share-actions">
         <button type="button" class="btn btn-secondary btn-sm" data-act="copy-invite" data-id="${g.id}">${svg('share', 15)}${g.friendsOnly ? 'Copy invite link' : 'Share link'}</button>
         <button type="button" class="btn btn-secondary btn-sm" data-act="copy-invite-msg" data-id="${g.id}">${svg('chat', 15)}Invite text</button>
       </div>` : ''}
     </div>
-    <p class="g-desc">${esc(g.desc)}</p>
-    <div class="tags"><span class="tag">${svg('clock', 14)}${esc(when(g))}</span><span class="tag">${svg('globe', 14)}${esc(langBadge)}</span><span class="tag">${svg('euro', 14)}${esc(cost(g))}</span>${g.friendsOnly ? `<span class="badge-friend">${svg('heart', 12)}Friends only</span>` : ''}${nn ? `<span class="badge-new">${nn} new here</span>` : ''}</div>
   </section>`;
 
   const links = calLinks(g);
@@ -210,12 +218,12 @@ export function groupView(g) {
 
   const act = member
     ? `<section class="panel g-act" aria-labelledby="act-h">
-        <div class="act-head"><div><h2 id="act-h">Next meetup</h2><p class="big-date">${esc(fmt(s, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${g.time}</p><p class="muted">${g.duration} min · ${esc(formatLocation(g.place, g.area))}</p></div>${isHost ? "<span class=\"pill pill-going\">You're hosting</span>" : g.coHost === myId ? "<span class=\"pill pill-going\">Co-host</span>" : ''}</div>
-        <div class="spot">${svg('pin', 18)}<span><strong>Meeting spot</strong><br>${esc(g.spot)}</span></div>
+        <div class="act-head"><div><span class="section-kicker" id="act-h">Next meetup</span><p class="big-date">${esc(fmt(s, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${g.time}</p><p class="muted">${g.duration} min · ${esc(formatLocation(g.place, g.area))}</p></div><div class="act-pills">${isHost ? "<span class=\"pill pill-going\">You're hosting</span>" : g.coHost === myId ? "<span class=\"pill pill-going\">Co-host</span>" : ''}<span class="tag">${going} going${skip ? ` · ${skip} skipping` : ''}</span></div></div>
+        <div class="spot"><span class="spot-icon">${svg('pin', 18)}</span><span><strong>Meeting spot</strong><br>${esc(g.spot)}</span></div>
         <p class="q" id="rsvp-q">Are you coming this week?</p>
         <div class="seg seg-rsvp" role="group" aria-labelledby="rsvp-q"><button type="button" data-act="rsvp" data-id="${g.id}" data-val="going" data-key="rsvp-going" aria-pressed="${my === 'going'}">${svg('check', 16)}Going</button><button type="button" data-act="rsvp" data-id="${g.id}" data-val="skip" data-key="rsvp-skip" aria-pressed="${my === 'skip'}">Skip this week</button></div>
-        <p class="note">${going} going${skip ? ` · ${skip} skipping` : ''}. Skipping keeps your place in the group.</p>
-        <div class="cal-links"><span>Add recurring invite:</span><a class="btn btn-secondary btn-sm" href="${links.ics}" download>${svg('download', 14)}Download .ics</a><a href="${links.google}" target="_blank" rel="noopener">Google Calendar</a><a href="${links.outlook}" target="_blank" rel="noopener">Outlook</a></div>
+        <p class="note">Skipping keeps your spot in the group.</p>
+        <div class="cal-links"><span>Add to calendar:</span><a class="cal-pill" href="${links.ics}" download>${svg('download', 14)}Download .ics</a><a class="cal-pill" href="${links.google}" target="_blank" rel="noopener">Google</a><a class="cal-pill" href="${links.outlook}" target="_blank" rel="noopener">Outlook</a></div>
         ${buddyRow}
         ${arrivalBlock}
         ${ratingBlock}
@@ -337,7 +345,6 @@ export function groupView(g) {
     footerActions = `<div class="g-leave g-footer-actions">${leavePart}${reportPart}</div>`;
   }
 
-  const spotsLeft = Math.max(0, g.size - g.members.length);
   const stickyAction = member
     ? `<div class="gsb-meta"><strong>${esc(fmt(s, { weekday: 'short', day: 'numeric', month: 'short' }))} · ${esc(g.time)}</strong><span>${going} going</span></div>${rsvpSeg(g, true)}`
     : !signedIn

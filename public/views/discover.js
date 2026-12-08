@@ -26,6 +26,10 @@ export function cardHTML(g, preview = false) {
   const nn = newCount(g);
   const fc = friendCount(g);
   const tag = preview ? 'div' : 'a';
+  const spotsLeft = Math.max(0, (Number(g.size) || 6) - (g.members?.length || 0));
+  const spotBadge = spotsLeft > 0
+    ? `<span class="badge-spots">${spotsLeft} ${spotsLeft === 1 ? 'spot' : 'spots'} left</span>`
+    : '<span class="badge-full">Full</span>';
   const status = isMember(g) ? `<span class="joined">${svg('check', 14)}${g.host === state.me?.id ? 'Hosting' : g.coHost === state.me?.id ? 'Co-host' : 'Joined'}</span>` : '';
   const topBadge = g.friendsOnly
     ? `<span class="badge-friend">${svg('heart', 12)}Friends only</span>`
@@ -49,12 +53,14 @@ export function cardHTML(g, preview = false) {
     : formatLocation(g.place, g.area);
 
   return `<${tag} class="card"${preview ? '' : ` href="#group-${g.id}"`} style="--cat:${c.hue}">
-    <div class="gc-top"><span class="cat-tile">${svg(g.cat, 20)}</span><span class="gc-cat"><span>${c.label}</span><span class="muted">${g.distKm.toFixed(1)} km away</span></span>${topBadge}</div>
-    <h3>${esc(g.name)}</h3>
-    ${reasonLine}
-    <ul class="facts-mini"><li>${svg('clock', 16)}${esc(when(g))}</li><li>${svg('pin', 16)}${esc(locationLine)}</li></ul>
-    <div class="tags"><span class="tag">${svg('globe', 14)}${esc(langTag)}</span><span class="tag">${esc(cost(g))}</span></div>
-    <div class="gc-foot"><span class="stack">${g.members.slice(0, 4).map(id => avatar(id)).join('')}</span><span class="muted">${g.members.length} of ${g.size} places taken</span>${status}</div>
+    <div class="gc-top"><span class="cat-tile">${svg(g.cat, 20)}</span><span class="gc-cat"><span>${c.label}</span><span class="muted">${g.distKm.toFixed(1)} km away</span></span><span class="gc-badges">${spotBadge}${topBadge}</span></div>
+    <div class="gc-body">
+      <h3>${esc(g.name)}</h3>
+      ${reasonLine}
+      <ul class="facts-mini"><li>${svg('clock', 16)}${esc(when(g))}</li><li>${svg('pin', 16)}${esc(locationLine)}</li></ul>
+      <div class="tags"><span class="tag">${svg('globe', 14)}${esc(langTag)}</span><span class="tag">${esc(cost(g))}</span></div>
+      <div class="gc-foot"><span class="stack">${g.members.slice(0, 4).map(id => avatar(id)).join('')}</span><span class="muted">${g.members.length}/${g.size} members</span>${status}</div>
+    </div>
   </${tag}>`;
 }
 
@@ -244,8 +250,22 @@ export function discoverView() {
       <div class="map-list">${list.length ? list.map(g => `<button type="button" class="row-btn" data-act="pin" data-id="${g.id}" data-key="row-${g.id}" aria-pressed="${g.id === ui.pin}" style="--cat:${CATS[g.cat].hue}"><span class="cat-tile">${svg(g.cat, 20)}</span><span class="rb-text"><strong>${esc(g.name)}</strong><span class="muted">${esc(when(g))} · ${esc(formatLocation(g.city || g.area, g.country))} · ${g.distKm.toFixed(1)} km</span></span></button>`).join('') : empty}</div></div>`;
   } else {
     const next = mine[0];
+    const nextRsvp = next && state.me ? next.rsvp?.[state.me.id] : null;
+    const nextPill = nextRsvp === 'going'
+      ? '<span class="pill pill-going">Going</span>'
+      : nextRsvp === 'skip'
+        ? '<span class="pill pill-skip">Skipping</span>'
+        : '<span class="pill pill-open">RSVP</span>';
     const side = next
-      ? `<section class="panel next-card" aria-labelledby="next-h"><h2 id="next-h">Coming up</h2><p class="when">${esc(fmt(nextSession(next), { weekday: 'long', day: 'numeric', month: 'long' }))} · ${next.time}</p><p>${esc(next.name)}<br><span class="muted">${esc(formatLocation(next.place, next.area))}</span></p><a class="btn btn-secondary" href="#my-groups">See your week</a></section>`
+      ? `<section class="panel next-card" aria-labelledby="next-h">
+          <div class="h-row"><h2 id="next-h">Coming up</h2>${nextPill}</div>
+          <div class="next-event">
+            <p class="next-time">${esc(fmt(nextSession(next), { weekday: 'short', day: 'numeric', month: 'short' }))} · ${next.time}</p>
+            <p class="next-title">${esc(next.name)}</p>
+            <p class="muted">${esc(formatLocation(next.place, next.area))}</p>
+          </div>
+          <div class="h-row"><span class="muted">${next.members.length} members</span><a class="btn-link" href="#my-groups">See your week →</a></div>
+        </section>`
       : `<section class="panel" aria-labelledby="how-h"><h2 id="how-h">How it works</h2><ol class="steps"><li>Find a small group near you anywhere in the world.</li><li>Join and say hello in the group chat.</li><li>Each week, tap Going or Skip. Skipping keeps your place.</li><li>Add familiar faces as friends and keep showing up.</li></ol></section>`;
     const profileCard = state.authenticated && state.me
       ? `<section class="panel next-card" aria-labelledby="prof-h"><h2 id="prof-h">Your suggestions</h2><p class="muted">Tailored for <strong>${esc(state.me.name)}</strong> in ${esc(formatLocation(state.me.area, state.me.city || 'Heidelberg', state.me.country || 'Germany'))} (${state.me.interests.slice(0, 3).map(esc).join(', ') || 'all interests'}).</p><a class="btn btn-secondary btn-sm" href="#profile">Edit location &amp; interests</a></section>`

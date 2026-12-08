@@ -273,6 +273,7 @@ export function bindFormEvents({ route, render }) {
         sheet.close();
         toast('Report submitted. Thank you for helping keep Common safe.');
       } else if (f.id === 'ai-concierge-form') {
+        if (ui.aiLoading) return;
         const query = String(f.elements.query?.value || '').trim();
         if (!query) {
           toast('Describe what kind of group you are looking for.');

@@ -21,7 +21,7 @@ import {
 
 const { Pool } = pg;
 const __dirname = dirname(fileURLToPath(import.meta.url));
-export const INIT_SQL_PATH = resolve(__dirname, '../supabase/migrations/20261129000000_init_common.sql');
+const INIT_SQL_PATH = resolve(__dirname, '../supabase/migrations/20261129000000_init_common.sql');
 
 function toNum(v) {
   return v === null || v === undefined ? null : Number(v);

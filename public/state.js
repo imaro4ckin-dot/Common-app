@@ -95,7 +95,7 @@ export function mergeState(res) {
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const fmt = (d, o) => d.toLocaleDateString('en-GB', o);
 export const nextSession = g => nextSessionDate(g);
-export const weekdayOf = g => fmt(new Date(`${g.date}T12:00:00`), { weekday: 'long' });
+const weekdayOf = g => fmt(new Date(`${g.date}T12:00:00`), { weekday: 'long' });
 export const when = g => (g.weekly ? `Every ${weekdayOf(g)}` : fmt(new Date(`${g.date}T12:00:00`), { weekday: 'short', day: 'numeric', month: 'short' })) + ` · ${g.time}`;
 export const byId = id => state.groups.find(g => g.id === id);
 export const person = id => state.people[id] || state.me;
